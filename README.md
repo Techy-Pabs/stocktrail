@@ -13,20 +13,25 @@ Every pharmacy is a tenant. Every user belongs to exactly one pharmacy, and
 the API always takes the pharmacy from the logged in user, never from the
 request, so a pharmacy only ever sees its own data.
 
-## Features so far (Milestone 1)
+## Features so far (Milestone 1 and the start of Milestone 2)
 
 - **Pharmacies and accounts.** Registering creates a pharmacy and its owner in
   one step. Log in with email and password to get a token (JWT).
 - **Users and roles.** Owners add users as owner, manager or staff, change
   their roles, deactivate them and reset their passwords.
 - **Product catalogue.** Products with name, generic name, strength, form,
-  barcode, reorder level and selling price, with search, filters, sorting and
-  paging. Products are archived, never deleted.
+  selling unit (pack, bottle, tube...), barcode, reorder level and selling
+  price, with search, filters, sorting and paging. Products are archived,
+  never deleted.
+- **Suppliers.** The companies a pharmacy buys from, with phone, email and
+  address. A name is unique within a pharmacy, ignoring case. Archived, never
+  deleted.
 - **Barcodes.** EAN-13, UPC-A and EAN-8, with the check digit verified, and
   lookup by scanning.
 - **Security.** Argon2 password hashing, the same 401 for every login or token
   failure, tokens that stop working after a password change, and strict
-  separation between pharmacies.
+  separation between pharmacies, down to database keys that will stop stock
+  records from ever pointing at another pharmacy's product or supplier.
 - **Conventions.** One error format and one paging format for every endpoint,
   and Swagger docs with examples on every endpoint.
 
@@ -47,7 +52,9 @@ can run at the same time.
 ## A short walkthrough with curl
 
 With the API running, register a pharmacy, log in, add a product and find it
-by its barcode. (The barcodes in this README and in the docs are made up.)
+by its barcode. (The barcodes in this README and in the docs are made up, from
+the in-store range starting with 2 that GS1 reserves for codes a shop prints
+itself, so they never match a real product.)
 
 ```sh
 BASE=http://localhost:8002/api/v1
@@ -65,10 +72,11 @@ TOKEN=$(curl -s -X POST "$BASE/auth/login" -H "Content-Type: application/json" \
 # 3. Add a product (the price is in kobo: 50000 kobo is 500 naira)
 curl -s -X POST "$BASE/products" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name": "Paracetamol 500 mg Tablets", "generic_name": "Paracetamol", "strength": "500 mg",
-       "form": "tablet", "barcode": "6150000000013", "reorder_level": 20, "selling_price_kobo": 50000}'
+       "form": "tablet", "unit": "pack", "barcode": "2012345678903", "reorder_level": 20,
+       "selling_price_kobo": 50000}'
 
 # 4. Look it up by scanning its barcode
-curl -s "$BASE/products/barcode/6150000000013" -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/products/barcode/2012345678903" -H "Authorization: Bearer $TOKEN"
 ```
 
 Step 4 returns the product:
@@ -80,7 +88,8 @@ Step 4 returns the product:
   "generic_name": "Paracetamol",
   "strength": "500 mg",
   "form": "tablet",
-  "barcode": "6150000000013",
+  "unit": "pack",
+  "barcode": "2012345678903",
   "reorder_level": 20,
   "selling_price_kobo": 50000,
   "is_active": true,
@@ -111,10 +120,14 @@ token into **Authorize**.
 | GET | `/products/barcode/{code}` | everyone | Find a product by barcode, archived included |
 | POST | `/products` | owner, manager | Add a product |
 | PATCH | `/products/{id}` | owner, manager | Change any field; `is_active: false` archives, `true` restores |
+| GET | `/suppliers` | everyone | The pharmacy's suppliers, paged. Filters: `q` (name), `is_active`. Sort: `name`, `created_at` |
+| GET | `/suppliers/{id}` | everyone | One supplier, archived or not |
+| POST | `/suppliers` | owner, manager | Add a supplier (name unique in your pharmacy, ignoring case) |
+| PATCH | `/suppliers/{id}` | owner, manager | Change any field; `is_active: false` archives, `true` restores |
 
-A user or product from another pharmacy is always a 404, never a 403. No
-endpoint accepts a `pharmacy_id`. Products and users are never deleted, so
-there is no DELETE route.
+A user, product or supplier from another pharmacy is always a 404, never a
+403. No endpoint accepts a `pharmacy_id`. Users, products and suppliers are
+never deleted, so there is no DELETE route.
 
 ## Roles
 
@@ -125,8 +138,8 @@ request.
 | Role | Can do |
 | --- | --- |
 | `owner` | Everything, including managing the pharmacy's users (`/users`) |
-| `manager` | Their own account, and adding and changing products |
-| `staff` | Their own account, and listing, reading and looking up products |
+| `manager` | Their own account, and adding and changing products and suppliers |
+| `staff` | Their own account, and listing, reading and looking up products and suppliers |
 
 A pharmacy always keeps at least one active owner: the last one can't be
 demoted or deactivated (409). Users are never deleted, only deactivated, and a
@@ -154,14 +167,14 @@ looked up:
 
 **UPC-A is stored as EAN-13.** A 12 digit UPC-A is the same product as the 13
 digit EAN-13 made by putting a 0 in front of it, so Stocktrail stores it that
-way: `615000000013` is saved as `0615000000013`. Scanning either form finds
+way: `212345678909` is saved as `0212345678909`. Scanning either form finds
 the product, and the two count as the same barcode.
 
 **How the check digit works.** Starting from the right-hand end of the digits
 (without the check digit), multiply them by 3, 1, 3, 1 and so on, and add the
 results. The check digit is what brings that total up to the next multiple of
-10. For `615000000001` the total is 17, so the check digit is 3 and the full
-barcode is `6150000000013`. The code, with a worked example, is in
+10. For `201234567890` the total is 87, so the check digit is 3 and the full
+barcode is `2012345678903`. The code, with a worked example, is in
 [app/core/barcodes.py](app/core/barcodes.py).
 
 A barcode is unique within a pharmacy (a duplicate is a 409), but two
@@ -235,7 +248,7 @@ a gitleaks secret scan on every pull request and every push to `main`.
 | Milestone | What it adds |
 | --- | --- |
 | 1. Foundation (done) | Accounts, roles, users, the product catalogue and barcodes |
-| 2. Stock in | Receiving stock in batches, each with a batch number, expiry date and cost price |
+| 2. Stock in (in progress) | Suppliers and selling units (done); receiving stock in batches, each with a batch number, expiry date and cost price |
 | 3. Stock out with FEFO | Selling and dispensing, always taking from the batch that expires first |
 | 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock, and stock counts |
 | 5. Reports and hardening | Stock value, sales and reorder reports, rate limiting and audit logs |

@@ -60,9 +60,9 @@ def test_valid_product_is_accepted_with_defaults(engine, pharmacy_id):
         ({"name": ""}, "ck_products_name_not_blank"),
         ({"form": "powder"}, "ck_products_form_valid"),
         ({"form": "TABLET"}, "ck_products_form_valid"),
-        ({"barcode": "615000000013"}, "ck_products_barcode_format"),  # UPC-A must be stored as EAN-13
-        ({"barcode": "61500000001A"}, "ck_products_barcode_format"),
-        ({"barcode": "6150000"}, "ck_products_barcode_format"),
+        ({"barcode": "212345678909"}, "ck_products_barcode_format"),  # UPC-A must be stored as EAN-13
+        ({"barcode": "21234567890A"}, "ck_products_barcode_format"),
+        ({"barcode": "2123456"}, "ck_products_barcode_format"),
         ({"barcode": ""}, "ck_products_barcode_format"),
     ],
 )
@@ -72,18 +72,18 @@ def test_database_rejects_bad_values(engine, pharmacy_id, overrides, constraint)
 
 
 def test_barcode_is_unique_within_a_pharmacy(engine, pharmacy_id):
-    insert_product(engine, pharmacy_id, barcode="6150000000013")
+    insert_product(engine, pharmacy_id, barcode="2012345678903")
 
     with pytest.raises(IntegrityError, match="uq_products_pharmacy_id_barcode"):
-        insert_product(engine, pharmacy_id, name="Another", barcode="6150000000013")
+        insert_product(engine, pharmacy_id, name="Another", barcode="2012345678903")
 
 
 def test_same_barcode_in_another_pharmacy_is_allowed(engine, pharmacy_id):
     with engine.begin() as conn:
         other_id = conn.scalar(text("INSERT INTO pharmacies (name) VALUES ('Other Pharmacy') RETURNING id"))
 
-    insert_product(engine, pharmacy_id, barcode="6150000000013")
-    insert_product(engine, other_id, barcode="6150000000013")
+    insert_product(engine, pharmacy_id, barcode="2012345678903")
+    insert_product(engine, other_id, barcode="2012345678903")
 
 
 def test_any_number_of_products_without_a_barcode(engine, pharmacy_id):
