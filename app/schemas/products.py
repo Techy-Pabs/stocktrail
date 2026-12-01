@@ -8,7 +8,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 
 from app.core.barcodes import normalize_barcode
 from app.docs import examples
-from app.models.product import MAX_INTEGER, ProductForm
+from app.models.product import DEFAULT_UNIT, MAX_INTEGER, ProductForm
 from app.schemas.common import Name, StrictRequest
 
 # Validated and normalized (UPC-A becomes EAN-13) before it reaches the database
@@ -16,6 +16,12 @@ Barcode = Annotated[str, AfterValidator(normalize_barcode)]
 # Optional text: surrounding spaces removed; an empty string is a 422 (send null instead)
 OptionalName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Strength = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+# The selling unit stock is counted in: 1 to 30 characters after trimming, e.g. "pack"
+Unit = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=30),
+    Field(description='The selling unit stock is counted in, e.g. "pack", "bottle", "tube", "strip"'),
+]
 # strict: a real JSON whole number only. "500" (a string), 500.5 and true are all
 # rejected, so a price can't arrive in the wrong unit or as a decimal by accident.
 Kobo = Annotated[int, Field(strict=True, ge=0, le=MAX_INTEGER, description="Whole kobo (100 kobo = 1 naira)")]
@@ -30,6 +36,7 @@ class CreateProductRequest(StrictRequest):
     generic_name: OptionalName | None = None
     strength: Strength | None = None
     form: ProductForm
+    unit: Unit = DEFAULT_UNIT
     barcode: Barcode | None = Field(None, description="EAN-13, UPC-A or EAN-8; UPC-A is stored as EAN-13")
     reorder_level: ReorderLevel = 0
     selling_price_kobo: Kobo
@@ -49,6 +56,7 @@ class UpdateProductRequest(StrictRequest):
     generic_name: OptionalName | None = None
     strength: Strength | None = None
     form: ProductForm | None = None
+    unit: Unit | None = None
     barcode: Barcode | None = None
     reorder_level: ReorderLevel | None = None
     selling_price_kobo: Kobo | None = None
@@ -76,6 +84,7 @@ class ProductResponse(BaseModel):
     generic_name: str | None
     strength: str | None
     form: ProductForm
+    unit: str
     barcode: str | None
     reorder_level: int
     selling_price_kobo: int

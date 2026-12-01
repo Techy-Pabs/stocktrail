@@ -15,7 +15,8 @@ PARACETAMOL = {
     "generic_name": "Paracetamol",
     "strength": "500 mg",
     "form": "tablet",
-    "barcode": "6150000000013",
+    "unit": "pack",
+    "barcode": "2012345678903",
     "reorder_level": 20,
     "selling_price_kobo": 50000,
 }
@@ -24,7 +25,7 @@ AMOXICILLIN = {
     "generic_name": "Amoxicillin",
     "strength": "250 mg/5 ml",
     "form": "suspension",
-    "barcode": "6150000000020",
+    "barcode": "2012345679061",
     "selling_price_kobo": 185000,
 }
 
@@ -71,7 +72,7 @@ def test_create_product(client, owner, db):
     assert response.status_code == 201, response.text
     body = response.json()
     assert set(body) == {
-        "id", "name", "generic_name", "strength", "form", "barcode", "reorder_level",
+        "id", "name", "generic_name", "strength", "form", "unit", "barcode", "reorder_level",
         "selling_price_kobo", "is_active", "created_at", "updated_at",
     }  # fmt: skip
     assert {k: body[k] for k in PARACETAMOL} == PARACETAMOL
@@ -95,15 +96,15 @@ def test_text_fields_are_trimmed(client, owner):
 
 
 def test_upca_barcode_is_stored_as_ean13(client, owner):
-    response = create(client, owner, PARACETAMOL | {"barcode": "615000000013"})
+    response = create(client, owner, PARACETAMOL | {"barcode": "212345678909"})
 
-    assert response.json()["barcode"] == "0615000000013"
+    assert response.json()["barcode"] == "0212345678909"
 
 
 def test_barcode_spaces_are_stripped_when_saving(client, owner):
-    response = create(client, owner, PARACETAMOL | {"barcode": "615 0000 000013"})
+    response = create(client, owner, PARACETAMOL | {"barcode": "201 2345 678903"})
 
-    assert response.json()["barcode"] == "6150000000013"
+    assert response.json()["barcode"] == "2012345678903"
 
 
 def test_get_product(client, staff, pharmacy, make_product):
@@ -136,6 +137,57 @@ def test_products_are_never_deleted(client, owner, pharmacy, make_product):
     assert_error(client.delete(f"/api/v1/products/{product.id}", headers=headers_for(owner)), 405, "method_not_allowed")
 
 
+# --- Selling unit --------------------------------------------------------------
+
+
+def test_unit_defaults_to_unit(client, owner):
+    response = create(client, owner, {"name": "Gauze Roll", "form": "other", "selling_price_kobo": 30000})
+
+    assert response.json()["unit"] == "unit"
+
+
+@pytest.mark.parametrize("unit", ["pack", "bottle", "tube", "strip", "x" * 30])
+def test_unit_is_saved_and_shown_everywhere(client, owner, staff, unit):
+    created = create(client, owner, PARACETAMOL | {"unit": unit}).json()
+    headers = headers_for(staff)
+
+    assert created["unit"] == unit
+    assert client.get(f"/api/v1/products/{created['id']}", headers=headers).json()["unit"] == unit
+    assert client.get("/api/v1/products", headers=headers).json()["items"][0]["unit"] == unit
+    assert lookup(client, staff, PARACETAMOL["barcode"]).json()["unit"] == unit
+
+
+def test_unit_is_trimmed(client, owner):
+    assert create(client, owner, PARACETAMOL | {"unit": "  bottle "}).json()["unit"] == "bottle"
+
+
+def test_unit_can_be_changed(client, owner):
+    product = create(client, owner, PARACETAMOL).json()
+
+    response = client.patch(f"/api/v1/products/{product['id']}", json={"unit": "strip"}, headers=headers_for(owner))
+
+    assert response.json()["unit"] == "strip"
+
+
+@pytest.mark.parametrize("unit", ["", "   ", "x" * 31, None, 5], ids=["empty", "blank", "too-long", "null", "number"])
+def test_invalid_unit_is_422_on_create(client, owner, db, unit):
+    error = assert_error(create(client, owner, PARACETAMOL | {"unit": unit}), 422, "validation_error")
+
+    assert [d["field"] for d in error["details"]] == ["unit"]
+    assert count_products(db) == 0
+
+
+@pytest.mark.parametrize("unit", ["", "   ", "x" * 31, None], ids=["empty", "blank", "too-long", "null"])
+def test_invalid_unit_is_422_on_update(client, owner, pharmacy, make_product, db, unit):
+    product = make_product(pharmacy, unit="pack")
+
+    response = client.patch(f"/api/v1/products/{product.id}", json={"unit": unit}, headers=headers_for(owner))
+
+    assert_error(response, 422, "validation_error")
+    db.expire_all()
+    assert db.get(Product, product.id).unit == "pack"
+
+
 # --- Barcode lookup --------------------------------------------------------------
 
 
@@ -144,53 +196,53 @@ def lookup(client, user, code):
 
 
 def test_lookup_by_barcode(client, staff, pharmacy, make_product):
-    product = make_product(pharmacy, barcode="6150000000013")
+    product = make_product(pharmacy, barcode="2012345678903")
 
-    response = lookup(client, staff, "6150000000013")
+    response = lookup(client, staff, "2012345678903")
 
     assert response.status_code == 200
     assert response.json()["id"] == str(product.id)
 
 
 def test_lookup_ignores_spaces(client, staff, pharmacy, make_product):
-    product = make_product(pharmacy, barcode="6150000000013")
+    product = make_product(pharmacy, barcode="2012345678903")
 
-    assert lookup(client, staff, "615%200000%20000013").json()["id"] == str(product.id)
+    assert lookup(client, staff, "201%202345%20678903").json()["id"] == str(product.id)
 
 
 def test_upca_and_ean13_forms_find_the_same_product(client, owner, staff):
     # Saved as a 12 digit UPC-A, found by either form
-    product_id = create(client, owner, PARACETAMOL | {"barcode": "615000000013"}).json()["id"]
+    product_id = create(client, owner, PARACETAMOL | {"barcode": "212345678909"}).json()["id"]
 
-    assert lookup(client, staff, "615000000013").json()["id"] == product_id
-    assert lookup(client, staff, "0615000000013").json()["id"] == product_id
+    assert lookup(client, staff, "212345678909").json()["id"] == product_id
+    assert lookup(client, staff, "0212345678909").json()["id"] == product_id
 
 
 def test_saved_as_ean13_found_by_upca(client, owner, staff):
-    product_id = create(client, owner, PARACETAMOL | {"barcode": "0036000291452"}).json()["id"]
+    product_id = create(client, owner, PARACETAMOL | {"barcode": "0212345678909"}).json()["id"]
 
-    assert lookup(client, staff, "036000291452").json()["id"] == product_id
+    assert lookup(client, staff, "212345678909").json()["id"] == product_id
 
 
 def test_lookup_finds_archived_products(client, staff, pharmacy, make_product):
-    make_product(pharmacy, barcode="6150000000013", is_active=False)
+    make_product(pharmacy, barcode="2012345678903", is_active=False)
 
-    response = lookup(client, staff, "6150000000013")
+    response = lookup(client, staff, "2012345678903")
 
     assert response.status_code == 200
     assert response.json()["is_active"] is False
 
 
 def test_lookup_unknown_barcode_is_404(client, staff):
-    assert_error(lookup(client, staff, "6150000000013"), 404, "not_found")
+    assert_error(lookup(client, staff, "2012345678903"), 404, "not_found")
 
 
 @pytest.mark.parametrize(
     "code, message",
     [
-        ("6150000000014", "should be 3, not 4"),
+        ("2012345678904", "should be 3, not 4"),
         ("12345", "this one has 5"),
-        ("61500000000AB", "only contain the digits 0 to 9"),
+        ("20123456789AB", "only contain the digits 0 to 9"),
     ],
 )
 def test_lookup_invalid_barcode_is_422(client, staff, code, message):
@@ -207,12 +259,12 @@ def test_lookup_invalid_barcode_is_422(client, staff, code, message):
 
 
 def test_staff_can_list_read_and_look_up(client, staff, pharmacy, make_product):
-    product = make_product(pharmacy, barcode="6150000000013")
+    product = make_product(pharmacy, barcode="2012345678903")
     headers = headers_for(staff)
 
     assert client.get("/api/v1/products", headers=headers).status_code == 200
     assert client.get(f"/api/v1/products/{product.id}", headers=headers).status_code == 200
-    assert lookup(client, staff, "6150000000013").status_code == 200
+    assert lookup(client, staff, "2012345678903").status_code == 200
 
 
 def test_staff_get_403_on_create_and_update(client, staff, pharmacy, make_product, db):
@@ -237,7 +289,7 @@ def test_owner_and_manager_can_do_everything(client, pharmacy, make_user, role):
     product_id = created.json()["id"]
     assert client.get("/api/v1/products", headers=headers).json()["total"] == 1
     assert client.get(f"/api/v1/products/{product_id}", headers=headers).status_code == 200
-    assert lookup(client, user, "6150000000013").status_code == 200
+    assert lookup(client, user, "2012345678903").status_code == 200
     updated = client.patch(f"/api/v1/products/{product_id}", json={"selling_price_kobo": 55000}, headers=headers)
     assert updated.json()["selling_price_kobo"] == 55000
 
@@ -249,7 +301,7 @@ def test_owner_and_manager_can_do_everything(client, pharmacy, make_user, role):
         ("POST", "/api/v1/products"),
         ("GET", "/api/v1/products/00000000-0000-0000-0000-000000000000"),
         ("PATCH", "/api/v1/products/00000000-0000-0000-0000-000000000000"),
-        ("GET", "/api/v1/products/barcode/6150000000013"),
+        ("GET", "/api/v1/products/barcode/2012345678903"),
     ],
 )
 def test_not_logged_in_gets_401(client, method, path):
@@ -278,9 +330,9 @@ def test_same_barcode_in_same_pharmacy_is_409(client, owner, db):
 
 
 def test_upca_and_its_ean13_form_count_as_the_same_barcode(client, owner):
-    assert create(client, owner, PARACETAMOL | {"barcode": "615000000013"}).status_code == 201
+    assert create(client, owner, PARACETAMOL | {"barcode": "212345678909"}).status_code == 201
 
-    response = create(client, owner, AMOXICILLIN | {"barcode": "0615000000013"})
+    response = create(client, owner, AMOXICILLIN | {"barcode": "0212345678909"})
 
     assert_error(response, 409, "conflict")
 
@@ -320,7 +372,7 @@ def test_keeping_your_own_barcode_is_fine(client, owner):
 
     response = client.patch(
         f"/api/v1/products/{product['id']}",
-        json={"barcode": "615 0000 000013", "name": "Paracetamol Tablets"},
+        json={"barcode": "201 2345 678903", "name": "Paracetamol Tablets"},
         headers=headers_for(owner),
     )
 
@@ -333,7 +385,7 @@ def test_many_products_without_a_barcode(client, owner):
 
 
 def test_archived_product_still_holds_its_barcode(client, owner, pharmacy, make_product):
-    make_product(pharmacy, barcode="6150000000013", is_active=False)
+    make_product(pharmacy, barcode="2012345678903", is_active=False)
 
     assert_error(create(client, owner, PARACETAMOL), 409, "conflict")
 
@@ -424,7 +476,7 @@ def test_updated_at_changes_on_update_and_created_at_does_not(client, owner):
         ({"strength": "x" * 51}, "strength"),
         ({"generic_name": ""}, "generic_name"),
         ({"form": "powder"}, "form"),
-        ({"barcode": "6150000000014"}, "barcode"),
+        ({"barcode": "2012345678904"}, "barcode"),
         ({"barcode": "ABC"}, "barcode"),
         ({"pharmacy_id": "00000000-0000-0000-0000-000000000000"}, "pharmacy_id"),
         ({"is_active": False}, "is_active"),
@@ -450,7 +502,7 @@ def test_missing_required_fields(client, owner):
 
 
 def test_wrong_check_digit_message_names_the_right_digit(client, owner):
-    error = assert_error(create(client, owner, PARACETAMOL | {"barcode": "6150000000014"}), 422, "validation_error")
+    error = assert_error(create(client, owner, PARACETAMOL | {"barcode": "2012345678904"}), 422, "validation_error")
 
     assert error["details"][0]["message"].startswith("The check digit (the last digit) is wrong: it should be 3, not 4")
 
@@ -497,7 +549,7 @@ def test_update_validation(client, owner, pharmacy, make_product, db, body):
 def other_product(other_pharmacy, make_product):
     return make_product(
         other_pharmacy, name="Zinc Oxide Searchable Cream", generic_name="Zinc Oxide", form="cream",
-        barcode="6150000000037",
+        barcode="2012345679139",
     )  # fmt: skip
 
 
@@ -519,7 +571,7 @@ def test_other_pharmacys_product_is_404_on_every_route(client, pharmacy, make_us
     headers = headers_for(user)
 
     assert_error(client.get(f"/api/v1/products/{other_product.id}", headers=headers), 404, "not_found")
-    assert_error(lookup(client, user, "6150000000037"), 404, "not_found")
+    assert_error(lookup(client, user, "2012345679139"), 404, "not_found")
     if role != Role.STAFF:  # staff get 403 on PATCH before the product is even looked up
         response = client.patch(f"/api/v1/products/{other_product.id}", json={"name": "Hijacked"}, headers=headers)
         assert_error(response, 404, "not_found", "Product not found")
