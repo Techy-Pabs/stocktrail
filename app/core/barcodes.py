@@ -7,7 +7,7 @@ up, so a barcode is always stored and searched in the same form:
 - it must be 13 digits (EAN-13), 12 (UPC-A) or 8 (EAN-8);
 - the last digit (the check digit) must match the others;
 - a UPC-A is stored as the EAN-13 it is equivalent to, by adding a leading 0,
-  so scanning "036000291452" and "0036000291452" finds the same product.
+  so scanning "212345678909" and "0212345678909" finds the same product.
 """
 
 import re
@@ -33,21 +33,22 @@ def gtin_check_digit(digits_without_check: str) -> int:
     """The check digit that should follow these digits.
 
     EAN-13, UPC-A and EAN-8 all use the same rule. Example, for the EAN-13
-    6150000000013, whose first 12 digits are 615000000001:
+    2012345678903, whose first 12 digits are 201234567890:
 
     1. Start from the RIGHT-hand end of the digits (the one next to where
        the check digit goes) and give the digits weights 3, 1, 3, 1, ...
        Starting from the right means the rule works for every length.
 
-           digits:   6 1 5 0 0 0 0 0 0 0 0 1
+           digits:   2 0 1 2 3 4 5 6 7 8 9 0
            weights:  1 3 1 3 1 3 1 3 1 3 1 3   (read right to left: 3, 1, 3, ...)
 
     2. Multiply each digit by its weight and add everything up:
-           6x1 + 1x3 + 5x1 + 0 + ... + 0 + 1x3 = 6 + 3 + 5 + 3 = 17
+           2x1 + 0x3 + 1x1 + 2x3 + 3x1 + 4x3 + 5x1 + 6x3 + 7x1 + 8x3 + 9x1 + 0x3
+         = 2 + 0 + 1 + 6 + 3 + 12 + 5 + 18 + 7 + 24 + 9 + 0 = 87
 
     3. The check digit is whatever brings that total up to the next
-       multiple of 10: 17 + 3 = 20, so the check digit is 3.
-       (10 - 17 % 10) % 10 = (10 - 7) % 10 = 3. The final "% 10" turns a
+       multiple of 10: 87 + 3 = 90, so the check digit is 3.
+       (10 - 87 % 10) % 10 = (10 - 7) % 10 = 3. The final "% 10" turns a
        result of 10 into 0, for totals that are already a multiple of 10.
 
     The weights are why a single mistyped digit, or two neighbouring digits

@@ -47,6 +47,12 @@ TAGS = [
         "valid check digit; a UPC-A is stored as the EAN-13 it equals (a leading 0 added).",
     },
     {
+        "name": "suppliers",
+        "description": "The companies your pharmacy buys stock from. Everyone can list and read "
+        "suppliers; **owners and managers** can add and change them. A name is unique in your "
+        "pharmacy ignoring case. Suppliers are archived (`is_active: false`), never deleted.",
+    },
+    {
         "name": "health",
         "description": "Whether the API is running and can reach its database.",
     },

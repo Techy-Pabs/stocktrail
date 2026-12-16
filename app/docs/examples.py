@@ -1,7 +1,8 @@
 """Realistic examples for every endpoint in the Swagger docs.
 
-All barcodes here are made up: they start with 615 (GS1 Nigeria's prefix,
-so they look like local products) and have valid check digits.
+All barcodes here are made up, from the in-store range: they start with 2
+(20 to 29), which GS1 reserves for codes a shop prints for itself, so they
+never match a real product. Their check digits are valid.
 tests/test_docs.py checks every barcode in the docs is valid.
 """
 
@@ -16,10 +17,10 @@ UPDATED = "2026-11-14T15:45:00Z"
 EXAMPLE_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.example-payload.example-signature"
 
 # Made-up barcodes with valid check digits
-PARACETAMOL_BARCODE = "6150000000013"  # EAN-13
-AMOXICILLIN_BARCODE = "6150000000020"  # EAN-13
-UPC_A_BARCODE = "615000000013"  # UPC-A (12 digits); stored as 0615000000013
-EAN_8_BARCODE = "61500006"  # EAN-8
+PARACETAMOL_BARCODE = "2012345678903"  # EAN-13
+AMOXICILLIN_BARCODE = "2012345679061"  # EAN-13
+UPC_A_BARCODE = "212345678909"  # UPC-A (12 digits); stored as 0212345678909
+EAN_8_BARCODE = "21234569"  # EAN-8
 
 # --- Auth and me ---------------------------------------------------------------
 
@@ -79,6 +80,7 @@ PRODUCT = {
     "generic_name": "Paracetamol",
     "strength": "500 mg",
     "form": "tablet",
+    "unit": "pack",
     "barcode": PARACETAMOL_BARCODE,
     "reorder_level": 20,
     "selling_price_kobo": 50000,
@@ -92,6 +94,7 @@ AMOXICILLIN = {
     "generic_name": "Amoxicillin",
     "strength": "250 mg/5 ml",
     "form": "suspension",
+    "unit": "bottle",
     "barcode": AMOXICILLIN_BARCODE,
     "reorder_level": 10,
     "selling_price_kobo": 185000,
@@ -104,17 +107,52 @@ CREATE_PRODUCT = {
     "generic_name": "Paracetamol",
     "strength": "500 mg",
     "form": "tablet",
+    "unit": "pack",
     "barcode": PARACETAMOL_BARCODE,
     "reorder_level": 20,
     "selling_price_kobo": 50000,
 }
 UPDATE_PRODUCT = [
     {"selling_price_kobo": 55000},
+    {"unit": "strip"},
     {"is_active": False},
     {"barcode": UPC_A_BARCODE},
     {"barcode": None},
 ]
 PRODUCT_PAGE = {"items": [AMOXICILLIN, PRODUCT], "total": 2, "limit": 20, "offset": 0}
+
+# --- Suppliers -----------------------------------------------------------------
+# Made-up company names: no real distributor is meant
+
+SUPPLIER_ID = "d6f8b0c2-4e6a-4c7d-9f1b-3a5c7e9b1d3f"
+SUPPLIER = {
+    "id": SUPPLIER_ID,
+    "name": "Mainland Pharma Distributors Ltd",
+    "phone": "+234 803 555 0142",
+    "email": "orders@mainland-pharma.example.com",
+    "address": "14 Ikorodu Road, Yaba, Lagos",
+    "is_active": True,
+    "created_at": CREATED,
+    "updated_at": CREATED,
+}
+SUPPLIER_2 = {
+    "id": "e8a0c2d4-6f8b-4d9e-8a2c-4b6d8f0a2c4e",
+    "name": "Eko Medical Supplies",
+    "phone": "0802 555 0177",
+    "email": None,
+    "address": None,
+    "is_active": True,
+    "created_at": CREATED,
+    "updated_at": UPDATED,
+}
+CREATE_SUPPLIER = {
+    "name": "Mainland Pharma Distributors Ltd",
+    "phone": "+234 803 555 0142",
+    "email": "orders@mainland-pharma.example.com",
+    "address": "14 Ikorodu Road, Yaba, Lagos",
+}
+UPDATE_SUPPLIER = [{"phone": "+234 803 555 0199"}, {"is_active": False}, {"email": None}]
+SUPPLIER_PAGE = {"items": [SUPPLIER_2, SUPPLIER], "total": 2, "limit": 20, "offset": 0}
 
 # --- Health and errors -----------------------------------------------------------
 

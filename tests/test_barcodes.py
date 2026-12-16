@@ -5,7 +5,8 @@ import pytest
 from app.core.barcodes import InvalidBarcode, gtin_check_digit, normalize_barcode
 
 # Real, published examples of each kind (from the GS1 and Wikipedia write-ups),
-# used only to prove the check digit maths. The API docs use made-up 615 codes.
+# used only to prove the check digit maths. Everything else uses made-up codes
+# from the in-store range (starting with 2), which never match a real product.
 PUBLISHED = {
     "ean13": "4006381333931",
     "ean13_isbn": "9780306406157",
@@ -22,10 +23,10 @@ def test_check_digit_matches_published_barcodes(code):
 @pytest.mark.parametrize(
     "digits, expected",
     [
-        ("615000000001", 3),  # the worked example in gtin_check_digit's docstring
-        ("615000000002", 0),  # total already a multiple of 10: check digit 0, not 10
-        ("6150000", 6),  # EAN-8 length
-        ("61500000001", 3),  # UPC-A length
+        ("201234567890", 3),  # the worked example in gtin_check_digit's docstring
+        ("201234567903", 0),  # total already a multiple of 10: check digit 0, not 10
+        ("2123456", 9),  # EAN-8 length
+        ("21234567890", 9),  # UPC-A length
     ],
 )
 def test_check_digit_examples(digits, expected):
@@ -34,18 +35,18 @@ def test_check_digit_examples(digits, expected):
 
 @pytest.mark.parametrize(
     "code",
-    ["6150000000013", "6150000000020", "4006381333931", "9780306406157"],
+    ["2012345678903", "2012345679061", "4006381333931", "9780306406157"],
 )
 def test_valid_ean13_is_stored_as_given(code):
     assert normalize_barcode(code) == code
 
 
-@pytest.mark.parametrize("code", ["61500006", "96385074"])
+@pytest.mark.parametrize("code", ["21234569", "96385074"])
 def test_valid_ean8_is_stored_as_given(code):
     assert normalize_barcode(code) == code
 
 
-@pytest.mark.parametrize("code", ["615000000013", "036000291452"])
+@pytest.mark.parametrize("code", ["212345678909", "036000291452"])
 def test_upca_is_stored_as_ean13_with_a_leading_zero(code):
     assert normalize_barcode(code) == "0" + code
 
@@ -57,10 +58,10 @@ def test_upca_and_its_ean13_form_normalize_to_the_same_value():
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("615 0000 000013", "6150000000013"),
-        ("  6150000000013  ", "6150000000013"),
-        ("6150000000013\n", "6150000000013"),  # a scanner's trailing newline
-        ("6150 0006", "61500006"),
+        ("201 2345 678903", "2012345678903"),
+        ("  2012345678903  ", "2012345678903"),
+        ("2012345678903\n", "2012345678903"),  # a scanner's trailing newline
+        ("2123 4569", "21234569"),
         ("0 36000 29145 2", "0036000291452"),
     ],
 )
@@ -70,7 +71,7 @@ def test_spaces_are_stripped(raw, expected):
 
 @pytest.mark.parametrize(
     "code",
-    ["615000000001X", "ABCDEFGHIJKLM", "6150-0000-0001", "615000000001.3", "+615000000013", "６１５００００６"],
+    ["201234567890X", "ABCDEFGHIJKLM", "2012-3456-7890", "201234567890.3", "+212345678909", "６１５００００６"],
     ids=["letter", "letters", "dashes", "dot", "plus", "full-width-digits"],
 )
 def test_anything_but_ascii_digits_is_rejected(code):
@@ -98,9 +99,9 @@ def test_very_long_input_is_rejected_before_parsing():
 @pytest.mark.parametrize(
     "code, should_be, was",
     [
-        ("6150000000014", 3, 4),  # EAN-13
-        ("615000000010", 3, 0),  # UPC-A
-        ("61500007", 6, 7),  # EAN-8
+        ("2012345678904", 3, 4),  # EAN-13
+        ("212345678900", 9, 0),  # UPC-A
+        ("21234567", 9, 7),  # EAN-8
     ],
 )
 def test_wrong_check_digit_message_names_the_right_digit(code, should_be, was):
@@ -114,6 +115,6 @@ def test_wrong_check_digit_message_names_the_right_digit(code, should_be, was):
 
 
 def test_swapped_neighbouring_digits_are_caught():
-    # 6150000000013 with its 12th and 13th digits swapped
+    # 2012345678903 with its 12th and 13th digits swapped
     with pytest.raises(InvalidBarcode, match="check digit"):
-        normalize_barcode("6150000000031")
+        normalize_barcode("2012345678930")

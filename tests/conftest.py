@@ -18,7 +18,7 @@ from app.core.config import settings
 from app.core.security import hash_password
 from app.dependencies import get_db
 from app.main import app
-from app.models import Pharmacy, Product, ProductForm, Role, User
+from app.models import Pharmacy, Product, ProductForm, Role, Supplier, User
 
 DEV_DATABASE_URL = make_url(settings.database_url)
 TEST_DATABASE_URL = DEV_DATABASE_URL.set(database=f"{DEV_DATABASE_URL.database}_test")
@@ -169,6 +169,19 @@ def make_product(db):
         return product
 
     return _make_product
+
+
+@pytest.fixture
+def make_supplier(db):
+    """make_supplier(pharmacy, name=..., ...) -> a saved Supplier."""
+
+    def _make_supplier(pharmacy, name="Mainland Pharma Distributors Ltd", **fields):
+        supplier = Supplier(pharmacy_id=pharmacy.id, name=name, **fields)
+        db.add(supplier)
+        db.commit()
+        return supplier
+
+    return _make_supplier
 
 
 @pytest.fixture

@@ -11,6 +11,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     Uuid,
     func,
     text,
@@ -41,6 +42,9 @@ FORM_CHECK_SQL = (
     "'cream', 'ointment', 'drops', 'inhaler', 'other')"
 )
 
+# What a product is counted in when no unit is given
+DEFAULT_UNIT = "unit"
+
 # The largest value a PostgreSQL integer column holds. Requests are limited to
 # this, so a huge number is a 422 instead of a database error.
 MAX_INTEGER = 2_147_483_647
@@ -58,6 +62,11 @@ class Product(Base):
         CheckConstraint("barcode ~ '^([0-9]{8}|[0-9]{13})$'", name="barcode_format"),
         CheckConstraint("reorder_level >= 0", name="reorder_level_not_negative"),
         CheckConstraint("selling_price_kobo >= 0", name="selling_price_not_negative"),
+        CheckConstraint("length(trim(unit)) > 0", name="unit_not_blank"),
+        # id alone is already unique; this pair lets later tables (stock batches,
+        # sales) reference (product_id, pharmacy_id) with a composite foreign key,
+        # so the database itself guarantees a referenced product is in the same pharmacy
+        UniqueConstraint("id", "pharmacy_id", name="uq_products_id_pharmacy_id"),
         # A barcode is unique within a pharmacy; two pharmacies can stock the same product
         Index(
             "uq_products_pharmacy_id_barcode",
@@ -82,6 +91,8 @@ class Product(Base):
     strength: Mapped[str | None] = mapped_column(String(50))
     form: Mapped[str] = mapped_column(String(20))
     barcode: Mapped[str | None] = mapped_column(String(13))
+    # The selling unit stock is counted in, e.g. "pack", "bottle", "tube", "strip"
+    unit: Mapped[str] = mapped_column(String(30), default=DEFAULT_UNIT, server_default=DEFAULT_UNIT)
     # Stock level at which to reorder (used from Milestone 2)
     reorder_level: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     # Money is always whole kobo (100 kobo = 1 naira), never a decimal

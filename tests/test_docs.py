@@ -37,7 +37,7 @@ def test_every_tag_has_a_description():
     described = {tag["name"]: tag.get("description") for tag in SPEC["tags"]}
     used = {tag for _, _, operation in OPERATIONS for tag in operation["tags"]}
 
-    assert used == {"auth", "me", "users", "products", "health"}
+    assert used == {"auth", "me", "users", "products", "suppliers", "health"}
     for tag in used:
         assert described.get(tag), f"tag {tag} has no description"
 
@@ -68,7 +68,7 @@ def test_every_endpoint_has_request_and_response_examples(method, path, operatio
             assert has_example(content), f"response {status} has no example"
 
 
-def test_every_example_barcode_is_valid_and_made_up():
+def test_every_example_barcode_is_valid_and_from_the_in_store_range():
     candidates = []
     for key, value in all_values(SPEC):
         if not isinstance(value, str):
@@ -85,8 +85,10 @@ def test_every_example_barcode_is_valid_and_made_up():
     barcodes = sorted(set(candidates))
     assert len(barcodes) >= 4  # EAN-13s, the UPC-A and the EAN-8 are all there
     for barcode in barcodes:
-        stored = normalize_barcode(barcode)  # raises if the check digit is wrong
-        assert stored.lstrip("0").startswith("615"), f"{barcode} doesn't start with 615"
+        normalize_barcode(barcode)  # raises if the check digit is wrong
+        # The in-store range (20 to 29): GS1 never gives these to real products.
+        # A UPC-A from that range starts with 2 too (stored as 02..., also in-store).
+        assert barcode.startswith("2"), f"{barcode} is not from the in-store range (it must start with 2)"
 
 
 def test_prices_in_examples_are_whole_kobo():
