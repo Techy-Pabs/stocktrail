@@ -1,3 +1,5 @@
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -14,6 +16,25 @@ class Settings(BaseSettings):
     # stops the app at startup instead of signing guessable tokens
     jwt_secret_key: str = Field(min_length=32)
     jwt_expire_minutes: int = Field(30, ge=1)
+
+    # Where the pharmacies are: decides what "today" is, for example when
+    # checking that received stock hasn't already expired. An IANA name.
+    pharmacy_timezone: str = "Africa/Lagos"
+
+    @field_validator("pharmacy_timezone")
+    @classmethod
+    def known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(
+                f"PHARMACY_TIMEZONE must be an IANA time zone name such as Africa/Lagos, not {value!r}"
+            ) from None
+        return value
+
+    @property
+    def pharmacy_zone(self) -> ZoneInfo:
+        return ZoneInfo(self.pharmacy_timezone)
 
     @field_validator("database_url")
     @classmethod

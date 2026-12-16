@@ -185,6 +185,58 @@ def make_supplier(db):
 
 
 @pytest.fixture
+def make_receipt(db):
+    """make_receipt(user, [line, ...], **fields) -> the saved receipt (as load_receipt returns it).
+
+    Goes through the real receiving service. Each line is a dict with at least
+    product (a Product) and quantity; batch_number, expiry_date and
+    unit_cost_kobo have defaults.
+    """
+    from app.schemas.stock import CreateReceiptRequest
+    from app.services import stock
+
+    def _make_receipt(user, lines, **fields):
+        body = CreateReceiptRequest(
+            lines=[
+                {
+                    "product_id": line["product"].id,
+                    "batch_number": line.get("batch_number", "PA2611"),
+                    "expiry_date": line.get("expiry_date"),
+                    "quantity": line["quantity"],
+                    "unit_cost_kobo": line.get("unit_cost_kobo", 35000),
+                }
+                for line in lines
+            ],
+            **fields,
+        )
+        return stock.create_receipt(db, user, body)
+
+    return _make_receipt
+
+
+@pytest.fixture
+def add_movement(engine):
+    """add_movement(batch_id, product_id, pharmacy_id, user_id, movement_type, quantity) -> saves one
+    ledger row with raw SQL (no API for sales or adjustments yet)."""
+
+    def _add_movement(batch_id, product_id, pharmacy_id, user_id, movement_type, quantity):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO stock_movements "
+                    "(pharmacy_id, product_id, batch_id, movement_type, quantity, created_by) "
+                    "VALUES (:pharmacy, :product, :batch, :type, :quantity, :user)"
+                ),
+                {
+                    "pharmacy": pharmacy_id, "product": product_id, "batch": batch_id,
+                    "type": movement_type, "quantity": quantity, "user": user_id,
+                },
+            )  # fmt: skip
+
+    return _add_movement
+
+
+@pytest.fixture
 def register(client):
     """register(email=..., ...) -> the response from POST /api/v1/auth/register."""
 

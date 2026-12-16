@@ -8,6 +8,7 @@ any unexpected exception into that shape.
 """
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -115,6 +116,29 @@ def error_response(
     return JSONResponse(status_code=status_code, content=body.model_dump(), headers=headers)
 
 
+def field_path(parts: Sequence[str | int]) -> str | None:
+    """("lines", 3, "product_id") -> "lines[3].product_id". List positions
+    count from 0, as in JSON. None for an error about the whole body."""
+    path = ""
+    for part in parts:
+        if isinstance(part, int):
+            path += f"[{part}]"
+        else:
+            path += f".{part}" if path else str(part)
+    return path or None
+
+
+def invalid_body(problems: list[tuple[tuple[str | int, ...], str]]) -> RequestValidationError:
+    """A 422 for problems found after parsing, such as a product that doesn't
+    exist, in exactly the same shape as FastAPI's own validation errors.
+
+        raise invalid_body([(("lines", 3, "product_id"), "Product not found")])
+    """
+    return RequestValidationError(
+        [{"type": "value_error", "loc": ("body", *location), "msg": message} for location, message in problems]
+    )
+
+
 def validation_details(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One entry per problem: where it is and what's wrong. Never the value sent.
 
@@ -139,8 +163,8 @@ def validation_details(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
             {
                 # body, query, path or header
                 "location": location,
-                # e.g. "email", or "items.0.name" for nested fields; None for the whole body
-                "field": ".".join(str(part) for part in field) or None,
+                # e.g. "email", or "lines[3].product_id" for a field in a list
+                "field": field_path(field),
                 "message": message,
             }
         )

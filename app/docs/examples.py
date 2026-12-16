@@ -154,6 +154,98 @@ CREATE_SUPPLIER = {
 UPDATE_SUPPLIER = [{"phone": "+234 803 555 0199"}, {"is_active": False}, {"email": None}]
 SUPPLIER_PAGE = {"items": [SUPPLIER_2, SUPPLIER], "total": 2, "limit": 20, "offset": 0}
 
+# --- Stock receipts ------------------------------------------------------------
+# Costs are below the selling prices above (paracetamol sells at 50000 kobo a
+# pack, amoxicillin at 185000 a bottle). Batch numbers are made up.
+
+RECEIPT_ID = "f1a3c5e7-9b0d-4f2a-8c4e-6a8c0e2a4c6e"
+PARACETAMOL_BATCH_ID = "0a2c4e6f-8a1c-4e3a-9c5e-7a9c1e3a5c7e"
+AMOXICILLIN_BATCH_ID = "1b3d5f7a-9c2e-4f4b-8d6f-8b0d2f4b6d8f"
+RECEIVED = "2026-12-16T10:15:00Z"
+
+CREATE_RECEIPT = {
+    "supplier_id": SUPPLIER_ID,
+    "reference": "INV-2026-0418",
+    "received_at": RECEIVED,
+    "notes": "Two cartons, seals intact",
+    "lines": [
+        {
+            "product_id": PARACETAMOL_ID,
+            "batch_number": "PA2611",
+            "expiry_date": "2028-11-30",
+            "quantity": 50,
+            "unit_cost_kobo": 35000,
+        },
+        {
+            "product_id": AMOXICILLIN_ID,
+            "batch_number": "AM2609",
+            "expiry_date": "2027-09-30",
+            "quantity": 24,
+            "unit_cost_kobo": 120000,
+        },
+    ],
+}
+RECEIPT = {
+    "id": RECEIPT_ID,
+    "supplier": {"id": SUPPLIER_ID, "name": "Mainland Pharma Distributors Ltd"},
+    "reference": "INV-2026-0418",
+    "received_at": RECEIVED,
+    "received_by": {"id": OWNER_ID, "full_name": "Adaeze Okafor"},
+    "notes": "Two cartons, seals intact",
+    "created_at": RECEIVED,
+    "lines": [
+        {
+            "batch_id": PARACETAMOL_BATCH_ID,
+            "product_id": PARACETAMOL_ID,
+            "product_name": "Paracetamol 500 mg Tablets",
+            "barcode": PARACETAMOL_BARCODE,
+            "unit": "pack",
+            "batch_number": "PA2611",
+            "expiry_date": "2028-11-30",
+            "quantity": 50,
+            "unit_cost_kobo": 35000,
+            "line_total_kobo": 1750000,
+        },
+        {
+            "batch_id": AMOXICILLIN_BATCH_ID,
+            "product_id": AMOXICILLIN_ID,
+            "product_name": "Amoxicillin 250 mg/5 ml Suspension, 100 ml",
+            "barcode": AMOXICILLIN_BARCODE,
+            "unit": "bottle",
+            "batch_number": "AM2609",
+            "expiry_date": "2027-09-30",
+            "quantity": 24,
+            "unit_cost_kobo": 120000,
+            "line_total_kobo": 2880000,
+        },
+    ],
+    "total_cost_kobo": 4630000,
+}
+RECEIPT_SUMMARY = {
+    "id": RECEIPT_ID,
+    "supplier": {"id": SUPPLIER_ID, "name": "Mainland Pharma Distributors Ltd"},
+    "reference": "INV-2026-0418",
+    "received_at": RECEIVED,
+    "received_by": {"id": OWNER_ID, "full_name": "Adaeze Okafor"},
+    "line_count": 2,
+    "total_cost_kobo": 4630000,
+}
+RECEIPT_PAGE = {"items": [RECEIPT_SUMMARY], "total": 1, "limit": 20, "offset": 0}
+RECEIPT_LINE_ERROR = {
+    "error": {
+        "code": "validation_error",
+        "message": "The request contains invalid data",
+        "details": [
+            {
+                "location": "body",
+                "field": "lines[1].expiry_date",
+                "message": "This batch has already expired or expires today: stock must expire after 2026-12-16",
+            },
+            {"location": "body", "field": "lines[2].product_id", "message": "Product not found"},
+        ],
+    }
+}
+
 # --- Health and errors -----------------------------------------------------------
 
 HEALTH = {"status": "ok", "database": "ok"}
