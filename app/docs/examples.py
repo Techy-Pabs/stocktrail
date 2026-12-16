@@ -87,7 +87,10 @@ PRODUCT = {
     "is_active": True,
     "created_at": CREATED,
     "updated_at": CREATED,
+    "quantity_on_hand": 62,
 }
+# Just added, so nothing received yet
+NEW_PRODUCT = PRODUCT | {"quantity_on_hand": 0}
 AMOXICILLIN = {
     "id": AMOXICILLIN_ID,
     "name": "Amoxicillin 250 mg/5 ml Suspension, 100 ml",
@@ -101,6 +104,7 @@ AMOXICILLIN = {
     "is_active": True,
     "created_at": CREATED,
     "updated_at": UPDATED,
+    "quantity_on_hand": 24,
 }
 CREATE_PRODUCT = {
     "name": "Paracetamol 500 mg Tablets",
@@ -246,6 +250,56 @@ RECEIPT_LINE_ERROR = {
     }
 }
 
+# --- Batches and the ledger ------------------------------------------------------
+# Paracetamol's batches as seen on 2026-12-16: 12 left of an older delivery, and
+# the 50 from RECEIPT, which add up to PRODUCT's quantity_on_hand
+
+BATCH_FOR_STAFF = {
+    "id": "2c4e6a8b-0d3f-4a5c-9e7a-9c1e3a5c7e9a",
+    "batch_number": "PA2503",
+    "expiry_date": "2027-03-31",
+    "days_until_expiry": 105,
+    "quantity_left": 12,
+    "received_at": CREATED,
+    "receipt_id": "a3c5e7f9-1b2d-4c4e-8a6c-8e0a2c4e6a8c",
+}
+BATCH_2_FOR_STAFF = {
+    "id": PARACETAMOL_BATCH_ID,
+    "batch_number": "PA2611",
+    "expiry_date": "2028-11-30",
+    "days_until_expiry": 715,
+    "quantity_left": 50,
+    "received_at": RECEIVED,
+    "receipt_id": RECEIPT_ID,
+}
+BATCH = BATCH_FOR_STAFF | {"unit_cost_kobo": 34000}
+BATCH_2 = BATCH_2_FOR_STAFF | {"unit_cost_kobo": 35000}
+BATCH_PAGE = {"items": [BATCH, BATCH_2], "total": 2, "limit": 20, "offset": 0}
+BATCH_PAGE_FOR_STAFF = {"items": [BATCH_FOR_STAFF, BATCH_2_FOR_STAFF], "total": 2, "limit": 20, "offset": 0}
+
+MOVEMENT = {
+    "id": "3d5f7b9c-1e4a-4b6d-8f8b-0d2f4b6d8f0b",
+    "product_id": PARACETAMOL_ID,
+    "product_name": "Paracetamol 500 mg Tablets",
+    "batch_id": PARACETAMOL_BATCH_ID,
+    "batch_number": "PA2611",
+    "movement_type": "received",
+    "quantity": 50,
+    "reason": None,
+    "receipt_id": RECEIPT_ID,
+    "created_by": {"id": OWNER_ID, "full_name": "Adaeze Okafor"},
+    "created_at": RECEIVED,
+}
+MOVEMENT_2 = MOVEMENT | {
+    "id": "4e6a8c0d-2f5b-4c7e-9a9c-1e3a5c7e9a1c",
+    "product_id": AMOXICILLIN_ID,
+    "product_name": "Amoxicillin 250 mg/5 ml Suspension, 100 ml",
+    "batch_id": AMOXICILLIN_BATCH_ID,
+    "batch_number": "AM2609",
+    "quantity": 24,
+}
+MOVEMENT_PAGE = {"items": [MOVEMENT, MOVEMENT_2], "total": 2, "limit": 20, "offset": 0}
+
 # --- Health and errors -----------------------------------------------------------
 
 HEALTH = {"status": "ok", "database": "ok"}
@@ -276,3 +330,10 @@ def response(description: str, example: dict, model=None) -> dict:
     if model is not None:
         entry["model"] = model
     return entry
+
+
+def response_by_role(description: str, by_role: dict[str, tuple[str, dict]]) -> dict:
+    """Like response(), for a body that depends on the user's role. Swagger
+    shows a menu to switch between them: {"staff": (label, example), ...}."""
+    named = {name: {"summary": label, "value": example} for name, (label, example) in by_role.items()}
+    return {"description": description, "content": {"application/json": {"examples": named}}}

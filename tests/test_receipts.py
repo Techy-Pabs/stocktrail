@@ -1,15 +1,14 @@
 """Receiving stock: /api/v1/stock/receipts."""
 
-from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import func, select
 
 from app.models import Batch, MovementType, Role, StockMovement, StockReceipt
 from app.services import stock as service
 from app.services.stock import pharmacy_today, quantities_on_hand, quantity_on_hand
-from tests.helpers import assert_error, headers_for
+from tests.helpers import assert_error, headers_for, statements_about
 
 TODAY = pharmacy_today()
 NEXT_YEAR = TODAY + timedelta(days=365)
@@ -494,21 +493,6 @@ def test_not_logged_in_gets_401(client):
 
 
 # --- One product query, however many lines ------------------------------------------
-
-
-@contextmanager
-def statements_about(engine, table: str):
-    seen: list[str] = []
-
-    def record(conn, cursor, statement, parameters, context, executemany):
-        if f" {table}" in statement:
-            seen.append(statement)
-
-    event.listen(engine, "before_cursor_execute", record)
-    try:
-        yield seen
-    finally:
-        event.remove(engine, "before_cursor_execute", record)
 
 
 def test_products_are_loaded_in_one_query_for_1_or_50_lines(client, engine, owner, pharmacy, make_product):

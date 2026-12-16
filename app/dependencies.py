@@ -90,6 +90,12 @@ def require_roles(*roles: Role) -> Callable[[User], User]:
 require_owner = require_roles(Role.OWNER)
 OwnerUser = Annotated[User, Depends(require_owner)]
 
-# Who may change the product catalogue (and, later, stock)
+# Who may change the product catalogue, receive stock and see the ledger
 require_owner_or_manager = require_roles(Role.OWNER, Role.MANAGER)
 OwnerOrManager = Annotated[User, Depends(require_owner_or_manager)]
+
+
+def can_see_costs(user: User) -> bool:
+    """Whether this user may see what the pharmacy paid for stock. For routes
+    everyone can use, where only part of the response depends on the role."""
+    return user.role in (Role.OWNER, Role.MANAGER)

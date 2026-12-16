@@ -1,4 +1,4 @@
-"""Receiving stock, and stock quantities from the ledger.
+"""Receiving stock, and stock quantities, batches and movements from the ledger.
 
 Every function takes the pharmacy from the caller (the logged in user), never
 from the request. Quantities are never stored: they are always SUM(quantity)
@@ -12,14 +12,14 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy import BigInteger, Select, and_, cast, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.core.config import settings
 from app.core.errors import invalid_body
 from app.models import Batch, MovementType, Product, StockMovement, StockReceipt, Supplier, User
 from app.schemas.stock import CreateReceiptRequest
 
-# --- Quantities (Part 3) --------------------------------------------------------------
+# --- Quantities --------------------------------------------------------------
 
 
 def quantity_on_hand(db: Session, pharmacy_id: uuid.UUID, product_id: uuid.UUID) -> int:
@@ -49,6 +49,30 @@ def quantities_on_hand(db: Session, pharmacy_id: uuid.UUID, product_ids: Iterabl
     return {product_id: found.get(product_id, 0) for product_id in wanted}
 
 
+# First expired, first out: soonest expiry first, batches that don't expire
+# last, then the oldest received, then id so the order is always the same. The
+# one definition of this order: whatever sells stock must take from batches in it.
+FEFO_ORDER = (Batch.expiry_date.asc().nulls_last(), StockReceipt.received_at.asc(), Batch.id.asc())
+
+
+def product_batches_query(pharmacy_id: uuid.UUID, product_id: uuid.UUID, *, in_stock_only: bool = False) -> Select:
+    """A product's batches as (Batch, received_at, quantity_left) rows (no
+    order: the caller sorts, normally by FEFO_ORDER).
+
+    in_stock_only leaves out batches with nothing left.
+    """
+    left = func.coalesce(func.sum(StockMovement.quantity), 0)
+    query = (
+        select(Batch, StockReceipt.received_at, left.label("quantity_left"))
+        .join(StockReceipt, StockReceipt.id == Batch.receipt_id)
+        .outerjoin(StockMovement, StockMovement.batch_id == Batch.id)
+        .where(Batch.pharmacy_id == pharmacy_id, Batch.product_id == product_id)
+        .group_by(Batch.id, StockReceipt.id)
+    )
+    # HAVING filters on the total, after the movements are added up (WHERE runs before)
+    return query.having(left > 0) if in_stock_only else query
+
+
 @dataclass(frozen=True)
 class BatchQuantity:
     batch_id: uuid.UUID
@@ -60,30 +84,112 @@ class BatchQuantity:
 def batch_quantities(
     db: Session, pharmacy_id: uuid.UUID, product_id: uuid.UUID, *, in_stock_only: bool = False
 ) -> list[BatchQuantity]:
-    """How many units are left in each batch of a product, soonest expiry first
-    (batches that don't expire last). One query.
+    """How many units are left in each batch of a product, in FEFO_ORDER. One query."""
+    query = product_batches_query(pharmacy_id, product_id, in_stock_only=in_stock_only)
+    return [
+        BatchQuantity(batch.id, batch.batch_number, batch.expiry_date, int(left))
+        for batch, _, left in db.execute(query.order_by(*FEFO_ORDER)).all()
+    ]
 
-    in_stock_only leaves out batches with nothing left.
+
+def batch_details(rows: Iterable, *, include_cost: bool) -> list[dict[str, Any]]:
+    """product_batches_query rows as response items. Without include_cost the
+    unit cost is never put in the item, so there is nothing to leak."""
+    today = pharmacy_today()
+    items = []
+    for batch, received_at, left in rows:
+        item = {
+            "id": batch.id,
+            "batch_number": batch.batch_number,
+            "expiry_date": batch.expiry_date,
+            "days_until_expiry": (batch.expiry_date - today).days if batch.expiry_date else None,
+            "quantity_left": int(left),
+            "received_at": received_at,
+            "receipt_id": batch.receipt_id,
+        }
+        if include_cost:
+            item["unit_cost_kobo"] = batch.unit_cost_kobo
+        items.append(item)
+    return items
+
+
+# --- The ledger -------------------------------------------------------------------------
+
+
+def movements_query(
+    pharmacy_id: uuid.UUID,
+    *,
+    product_id: uuid.UUID | None = None,
+    batch_id: uuid.UUID | None = None,
+    movement_type: MovementType | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
+) -> Select:
+    """The pharmacy's ledger as (StockMovement, product name, batch number,
+    user's name) rows matching the filters (no order: the caller sorts).
+
+    The names come from joins in this one query, not a query per row. The
+    pharmacy filter always applies, so another pharmacy's product_id or
+    batch_id simply matches nothing.
     """
-    left = func.coalesce(func.sum(StockMovement.quantity), 0)
     query = (
-        select(Batch.id, Batch.batch_number, Batch.expiry_date, left)
-        .outerjoin(StockMovement, StockMovement.batch_id == Batch.id)
-        .where(Batch.pharmacy_id == pharmacy_id, Batch.product_id == product_id)
-        .group_by(Batch.id)
-        .order_by(Batch.expiry_date.asc().nulls_last(), Batch.created_at, Batch.line_number, Batch.id)
+        select(StockMovement, Product.name, Batch.batch_number, User.full_name)
+        .join(Product, Product.id == StockMovement.product_id)
+        .join(Batch, Batch.id == StockMovement.batch_id)
+        .join(User, User.id == StockMovement.created_by)
+        .where(StockMovement.pharmacy_id == pharmacy_id)
     )
-    if in_stock_only:
-        query = query.having(left > 0)
-    return [BatchQuantity(row[0], row[1], row[2], int(row[3])) for row in db.execute(query).all()]
+    if product_id is not None:
+        query = query.where(StockMovement.product_id == product_id)
+    if batch_id is not None:
+        query = query.where(StockMovement.batch_id == batch_id)
+    if movement_type is not None:
+        query = query.where(StockMovement.movement_type == movement_type)
+    return in_date_range(query, StockMovement.created_at, from_date, to_date)
 
 
-# --- Receiving stock (Part 2) -----------------------------------------------------------
+def movement_details(rows: Iterable) -> list[dict[str, Any]]:
+    """movements_query rows as response items."""
+    return [
+        {
+            "id": movement.id,
+            "product_id": movement.product_id,
+            "product_name": product_name,
+            "batch_id": movement.batch_id,
+            "batch_number": batch_number,
+            "movement_type": movement.movement_type,
+            "quantity": movement.quantity,
+            "reason": movement.reason,
+            "receipt_id": movement.receipt_id,
+            "created_by": {"id": movement.created_by, "full_name": user_name},
+            "created_at": movement.created_at,
+        }
+        for movement, product_name, batch_number, user_name in rows
+    ]
+
+
+# --- Dates in the pharmacies' time zone ---------------------------------------------------
 
 
 def pharmacy_today(now: datetime | None = None) -> date:
     """Today's date where the pharmacies are (PHARMACY_TIMEZONE), not on the server."""
     return (now or datetime.now(UTC)).astimezone(settings.pharmacy_zone).date()
+
+
+def in_date_range(query: Select, column: InstrumentedAttribute, first: date | None, last: date | None) -> Select:
+    """Only rows whose time falls on a calendar date from first to last, both
+    inclusive, in the pharmacies' time zone: last 2026-12-16 includes
+    everything that day, up to midnight in Lagos. None means no limit."""
+    if first is not None:
+        query = query.where(column >= datetime.combine(first, time.min, tzinfo=settings.pharmacy_zone))
+    # Nothing is later than the last date Python has, and it has no next day
+    if last is not None and last < date.max:
+        next_day = last + timedelta(days=1)
+        query = query.where(column < datetime.combine(next_day, time.min, tzinfo=settings.pharmacy_zone))
+    return query
+
+
+# --- Receiving stock -----------------------------------------------------------
 
 
 def _check_receipt(db: Session, pharmacy_id: uuid.UUID, body: CreateReceiptRequest, now: datetime) -> dict:
@@ -286,20 +392,11 @@ def receipts_query(
     received_to: date | None = None,
 ) -> Select:
     """The pharmacy's receipts matching the filters (no order: the caller sorts).
-
-    The date range is inclusive and in the pharmacies' time zone: received_to
-    2026-12-16 includes everything received that day, up to midnight in Lagos.
-    """
+    The date range is inclusive, in the pharmacies' time zone (see in_date_range)."""
     query = _receipt_header_query(pharmacy_id)
     if supplier_id is not None:
         query = query.where(StockReceipt.supplier_id == supplier_id)
-    if received_from is not None:
-        start = datetime.combine(received_from, time.min, tzinfo=settings.pharmacy_zone)
-        query = query.where(StockReceipt.received_at >= start)
-    if received_to is not None:
-        end = datetime.combine(received_to + timedelta(days=1), time.min, tzinfo=settings.pharmacy_zone)
-        query = query.where(StockReceipt.received_at < end)
-    return query
+    return in_date_range(query, StockReceipt.received_at, received_from, received_to)
 
 
 def receipt_summaries(db: Session, page_rows: list) -> list[dict[str, Any]]:
