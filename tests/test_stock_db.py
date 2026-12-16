@@ -193,6 +193,24 @@ def test_batches_cant_be_updated_or_deleted(engine, world):
     assert scalar(engine, "SELECT unit_cost_kobo FROM batches WHERE id = :id", id=batch) == 35000
 
 
+def test_receipts_cant_be_updated(engine, world):
+    receipt = world["receipt_a"]
+
+    with pytest.raises(IntegrityError, match="stock_receipts rows can't be changed or deleted \\(UPDATE refused\\)"):
+        run(engine, "UPDATE stock_receipts SET notes = 'rewritten' WHERE id = :id", id=receipt)
+    assert scalar(engine, "SELECT notes FROM stock_receipts WHERE id = :id", id=receipt) is None
+
+
+def test_receipts_cant_be_deleted(engine, world):
+    # A receipt with no batches or movements, so no foreign key is in the way:
+    # only the trigger can refuse this
+    receipt = world["receipt_b"]
+
+    with pytest.raises(IntegrityError, match="stock_receipts rows can't be changed or deleted \\(DELETE refused\\)"):
+        run(engine, "DELETE FROM stock_receipts WHERE id = :id", id=receipt)
+    assert scalar(engine, "SELECT count(*) FROM stock_receipts WHERE id = :id", id=receipt) == 1
+
+
 def test_an_update_matching_no_rows_does_nothing(engine, world):
     # Row triggers only fire for rows actually touched
     run(engine, "UPDATE stock_movements SET quantity = 1 WHERE false")
@@ -204,10 +222,12 @@ def test_truncate_still_empties_the_tables_for_test_cleanup(engine, world):
     w = world
     insert_movement(engine, w["a"], w["product_a"], w["batch_a"], w["user_a"])
 
-    run(engine, "TRUNCATE stock_movements, batches, stock_receipts")
+    # The same statement as the session_factory fixture in conftest.py
+    run(engine, "TRUNCATE users, pharmacies CASCADE")
 
     assert scalar(engine, "SELECT count(*) FROM stock_movements") == 0
     assert scalar(engine, "SELECT count(*) FROM batches") == 0
+    assert scalar(engine, "SELECT count(*) FROM stock_receipts") == 0
 
 
 # --- The ledger's CHECKs ----------------------------------------------------------

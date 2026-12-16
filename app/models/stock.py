@@ -55,7 +55,8 @@ def _uuid_pk() -> Mapped[uuid.UUID]:
 
 
 class StockReceipt(Base):
-    """A delivery of stock: who it came from, when, and who received it."""
+    """A delivery of stock: who it came from, when, and who received it.
+    Never changed or deleted."""
 
     __tablename__ = "stock_receipts"
     __table_args__ = (

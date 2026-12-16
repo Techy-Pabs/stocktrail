@@ -233,10 +233,10 @@ a row in a ledger (`stock_movements`), and stock on hand is the sum of its rows:
 | `written_off` | negative | Expired, damaged or lost (later slice) |
 
 **Why it is append only.** The database itself refuses to change or delete a
-movement or a batch, even if a bug or a person with database access tries with
-an ordinary UPDATE or DELETE. A mistake is fixed by adding a new movement, so
-the history always shows what happened, when, and who recorded it, and the
-stock figure can always be explained row by row.
+receipt, a batch or a movement, even if a bug or a person with database access
+tries with an ordinary UPDATE or DELETE. A mistake is fixed by adding a new
+movement, so the history always shows what happened, when, and who recorded
+it, and the stock figure can always be explained row by row.
 
 ## Errors
 
