@@ -33,3 +33,13 @@ def test_short_jwt_secret_is_rejected_without_showing_it():
     assert "jwt_secret_key" in message  # the error still names the setting
     assert secret not in message
     assert "input_value" not in message
+
+
+def test_pharmacy_timezone_defaults_to_lagos_and_must_be_a_real_zone(monkeypatch):
+    monkeypatch.delenv("PHARMACY_TIMEZONE", raising=False)
+    base = {"_env_file": None, "database_url": "postgresql://u:p@h/db", "jwt_secret_key": SECRET}
+
+    assert Settings(**base).pharmacy_zone.key == "Africa/Lagos"
+    for bad in ("Lagos", "Mars/Olympus", "../etc/passwd"):
+        with pytest.raises(ValidationError, match="PHARMACY_TIMEZONE must be an IANA time zone name"):
+            Settings(**base, pharmacy_timezone=bad)

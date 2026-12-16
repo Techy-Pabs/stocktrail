@@ -1,0 +1,331 @@
+"""Receiving stock, and stock quantities from the ledger.
+
+Every function takes the pharmacy from the caller (the logged in user), never
+from the request. Quantities are never stored: they are always SUM(quantity)
+over stock_movements.
+"""
+
+import uuid
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+
+from sqlalchemy import BigInteger, Select, and_, cast, func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.errors import invalid_body
+from app.models import Batch, MovementType, Product, StockMovement, StockReceipt, Supplier, User
+from app.schemas.stock import CreateReceiptRequest
+
+# --- Quantities (Part 3) --------------------------------------------------------------
+
+
+def quantity_on_hand(db: Session, pharmacy_id: uuid.UUID, product_id: uuid.UUID) -> int:
+    """How many units of one product the pharmacy has, across all its batches."""
+    total = db.scalar(
+        select(func.coalesce(func.sum(StockMovement.quantity), 0)).where(
+            StockMovement.pharmacy_id == pharmacy_id, StockMovement.product_id == product_id
+        )
+    )
+    return int(total)
+
+
+def quantities_on_hand(db: Session, pharmacy_id: uuid.UUID, product_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """Quantity on hand for many products, in ONE query (not one per product).
+
+    Every product asked about is in the result; one with no movements has 0.
+    """
+    wanted = set(product_ids)
+    if not wanted:
+        return {}
+    rows = db.execute(
+        select(StockMovement.product_id, func.sum(StockMovement.quantity))
+        .where(StockMovement.pharmacy_id == pharmacy_id, StockMovement.product_id.in_(wanted))
+        .group_by(StockMovement.product_id)
+    ).all()
+    found = {product_id: int(total) for product_id, total in rows}
+    return {product_id: found.get(product_id, 0) for product_id in wanted}
+
+
+@dataclass(frozen=True)
+class BatchQuantity:
+    batch_id: uuid.UUID
+    batch_number: str
+    expiry_date: date | None
+    quantity: int
+
+
+def batch_quantities(
+    db: Session, pharmacy_id: uuid.UUID, product_id: uuid.UUID, *, in_stock_only: bool = False
+) -> list[BatchQuantity]:
+    """How many units are left in each batch of a product, soonest expiry first
+    (batches that don't expire last). One query.
+
+    in_stock_only leaves out batches with nothing left.
+    """
+    left = func.coalesce(func.sum(StockMovement.quantity), 0)
+    query = (
+        select(Batch.id, Batch.batch_number, Batch.expiry_date, left)
+        .outerjoin(StockMovement, StockMovement.batch_id == Batch.id)
+        .where(Batch.pharmacy_id == pharmacy_id, Batch.product_id == product_id)
+        .group_by(Batch.id)
+        .order_by(Batch.expiry_date.asc().nulls_last(), Batch.created_at, Batch.line_number, Batch.id)
+    )
+    if in_stock_only:
+        query = query.having(left > 0)
+    return [BatchQuantity(row[0], row[1], row[2], int(row[3])) for row in db.execute(query).all()]
+
+
+# --- Receiving stock (Part 2) -----------------------------------------------------------
+
+
+def pharmacy_today(now: datetime | None = None) -> date:
+    """Today's date where the pharmacies are (PHARMACY_TIMEZONE), not on the server."""
+    return (now or datetime.now(UTC)).astimezone(settings.pharmacy_zone).date()
+
+
+def _check_receipt(db: Session, pharmacy_id: uuid.UUID, body: CreateReceiptRequest, now: datetime) -> dict:
+    """Every rule that needs the database or today's date. Collects all the
+    problems and raises them together as one 422, or returns the products."""
+    problems: list[tuple[tuple[str | int, ...], str]] = []
+    today = pharmacy_today(now)
+
+    received_at = body.received_at or now
+    if received_at > now:
+        problems.append((("received_at",), "received_at can't be in the future"))
+    received_date = received_at.astimezone(settings.pharmacy_zone).date()
+
+    if body.supplier_id is not None:
+        # Filtered by pharmacy: another pharmacy's supplier is simply "not found"
+        supplier = db.scalar(
+            select(Supplier).where(Supplier.id == body.supplier_id, Supplier.pharmacy_id == pharmacy_id)
+        )
+        if supplier is None:
+            problems.append((("supplier_id",), "Supplier not found"))
+        elif not supplier.is_active:
+            problems.append((("supplier_id",), "This supplier is archived; restore it before receiving from it"))
+
+    # Every product on the receipt in ONE query, however many lines there are
+    product_ids = {line.product_id for line in body.lines}
+    products = {
+        product.id: product
+        for product in db.scalars(
+            select(Product).where(Product.pharmacy_id == pharmacy_id, Product.id.in_(product_ids))
+        )
+    }
+
+    # Stock must expire after today and after the day it was received
+    must_expire_after = max(today, received_date)
+    seen: dict[tuple, int] = {}
+    for position, line in enumerate(body.lines):
+        product = products.get(line.product_id)
+        if product is None:
+            problems.append((("lines", position, "product_id"), "Product not found"))
+        elif not product.is_active:
+            problems.append(
+                (("lines", position, "product_id"), "This product is archived; restore it before receiving stock")
+            )
+
+        if line.expiry_date is not None and line.expiry_date <= must_expire_after:
+            if line.expiry_date <= today:
+                message = f"This batch has already expired or expires today: stock must expire after {today}"
+            else:
+                message = f"The expiry date must be after the received date ({received_date})"
+            problems.append((("lines", position, "expiry_date"), message))
+
+        # Batch numbers are compared ignoring case: "pa2611" is the same batch as "PA2611"
+        key = (line.product_id, line.batch_number.casefold(), line.expiry_date)
+        if key in seen:
+            problems.append(
+                (
+                    ("lines", position, "batch_number"),
+                    f"Same product, batch number and expiry date as lines[{seen[key]}]: combine them into one line",
+                )
+            )
+        else:
+            seen[key] = position
+
+    if problems:
+        raise invalid_body(problems)
+    return products
+
+
+def create_receipt(db: Session, user: User, body: CreateReceiptRequest) -> dict[str, Any]:
+    """Save a delivery: the receipt, one batch per line and one "received"
+    movement per line, all in ONE transaction. If anything fails, nothing is
+    saved. Returns the receipt as load_receipt does."""
+    now = datetime.now(UTC)
+    _check_receipt(db, user.pharmacy_id, body, now)
+
+    # Ids are made here, so every row can point at the others before anything
+    # is written, and everything goes in one commit
+    receipt = StockReceipt(
+        id=uuid.uuid4(),
+        pharmacy_id=user.pharmacy_id,
+        supplier_id=body.supplier_id,
+        reference=body.reference,
+        received_at=body.received_at or now,
+        received_by=user.id,
+        notes=body.notes,
+    )
+    batches = []
+    movements = []
+    for line_number, line in enumerate(body.lines, start=1):
+        batch = Batch(
+            id=uuid.uuid4(),
+            pharmacy_id=user.pharmacy_id,
+            product_id=line.product_id,
+            receipt_id=receipt.id,
+            line_number=line_number,
+            batch_number=line.batch_number,
+            expiry_date=line.expiry_date,
+            unit_cost_kobo=line.unit_cost_kobo,
+        )
+        batches.append(batch)
+        movements.append(
+            StockMovement(
+                pharmacy_id=user.pharmacy_id,
+                product_id=line.product_id,
+                batch_id=batch.id,
+                movement_type=MovementType.RECEIVED,
+                quantity=line.quantity,
+                receipt_id=receipt.id,
+                created_by=user.id,
+            )
+        )
+
+    try:
+        # Written in this order because each step's foreign keys point at the
+        # one before. flush() sends the rows to the database but doesn't save
+        # them: only the single commit() at the end does. (SQLAlchemy orders
+        # inserts by relationship()s between models, and these have none.)
+        for rows in ([receipt], batches, movements):
+            db.add_all(rows)
+            db.flush()
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return load_receipt(db, user.pharmacy_id, receipt.id)
+
+
+def _receipt_header_query(pharmacy_id: uuid.UUID) -> Select:
+    """A pharmacy's receipts with their supplier's name and receiver's name."""
+    return (
+        select(StockReceipt, Supplier.name, User.full_name)
+        .outerjoin(Supplier, Supplier.id == StockReceipt.supplier_id)
+        .join(User, User.id == StockReceipt.received_by)
+        .where(StockReceipt.pharmacy_id == pharmacy_id)
+    )
+
+
+def _header(receipt: StockReceipt, supplier_name: str | None, receiver_name: str) -> dict[str, Any]:
+    return {
+        "id": receipt.id,
+        "supplier": {"id": receipt.supplier_id, "name": supplier_name} if receipt.supplier_id else None,
+        "reference": receipt.reference,
+        "received_at": receipt.received_at,
+        "received_by": {"id": receipt.received_by, "full_name": receiver_name},
+    }
+
+
+def load_receipt(db: Session, pharmacy_id: uuid.UUID, receipt_id: uuid.UUID) -> dict[str, Any] | None:
+    """One receipt with its lines, or None if it isn't in this pharmacy. Two queries."""
+    row = db.execute(_receipt_header_query(pharmacy_id).where(StockReceipt.id == receipt_id)).first()
+    if row is None:
+        return None
+    receipt, supplier_name, receiver_name = row
+
+    lines = db.execute(
+        select(Batch, Product.name, Product.barcode, Product.unit, StockMovement.quantity)
+        .join(Product, Product.id == Batch.product_id)
+        # The movement that received this batch on this receipt
+        .join(
+            StockMovement,
+            and_(
+                StockMovement.batch_id == Batch.id,
+                StockMovement.receipt_id == Batch.receipt_id,
+                StockMovement.movement_type == MovementType.RECEIVED,
+            ),
+        )
+        .where(Batch.pharmacy_id == pharmacy_id, Batch.receipt_id == receipt.id)
+        .order_by(Batch.line_number)
+    ).all()
+
+    line_items = [
+        {
+            "batch_id": batch.id,
+            "product_id": batch.product_id,
+            "product_name": name,
+            "barcode": barcode,
+            "unit": unit,
+            "batch_number": batch.batch_number,
+            "expiry_date": batch.expiry_date,
+            "quantity": quantity,
+            "unit_cost_kobo": batch.unit_cost_kobo,
+            # Python ints don't overflow, so a big line total is always right
+            "line_total_kobo": quantity * batch.unit_cost_kobo,
+        }
+        for batch, name, barcode, unit, quantity in lines
+    ]
+    return _header(receipt, supplier_name, receiver_name) | {
+        "notes": receipt.notes,
+        "created_at": receipt.created_at,
+        "lines": line_items,
+        "total_cost_kobo": sum(item["line_total_kobo"] for item in line_items),
+    }
+
+
+def receipts_query(
+    pharmacy_id: uuid.UUID,
+    *,
+    supplier_id: uuid.UUID | None = None,
+    received_from: date | None = None,
+    received_to: date | None = None,
+) -> Select:
+    """The pharmacy's receipts matching the filters (no order: the caller sorts).
+
+    The date range is inclusive and in the pharmacies' time zone: received_to
+    2026-12-16 includes everything received that day, up to midnight in Lagos.
+    """
+    query = _receipt_header_query(pharmacy_id)
+    if supplier_id is not None:
+        query = query.where(StockReceipt.supplier_id == supplier_id)
+    if received_from is not None:
+        start = datetime.combine(received_from, time.min, tzinfo=settings.pharmacy_zone)
+        query = query.where(StockReceipt.received_at >= start)
+    if received_to is not None:
+        end = datetime.combine(received_to + timedelta(days=1), time.min, tzinfo=settings.pharmacy_zone)
+        query = query.where(StockReceipt.received_at < end)
+    return query
+
+
+def receipt_summaries(db: Session, page_rows: list) -> list[dict[str, Any]]:
+    """Line count and total cost for a page of receipts, in ONE query."""
+    receipt_ids = [row[0].id for row in page_rows]
+    totals: dict[uuid.UUID, tuple[int, int]] = {}
+    if receipt_ids:
+        # quantity x cost as BIGINT: as integers, 1,000,000 units at a high cost
+        # would overflow PostgreSQL's 32-bit integer
+        line_total = cast(StockMovement.quantity, BigInteger) * Batch.unit_cost_kobo
+        for receipt_id, line_count, total in db.execute(
+            select(Batch.receipt_id, func.count(Batch.id), func.sum(line_total))
+            .join(
+                StockMovement,
+                and_(
+                    StockMovement.batch_id == Batch.id,
+                    StockMovement.receipt_id == Batch.receipt_id,
+                    StockMovement.movement_type == MovementType.RECEIVED,
+                ),
+            )
+            .where(Batch.receipt_id.in_(receipt_ids))
+            .group_by(Batch.receipt_id)
+        ):
+            totals[receipt_id] = (line_count, int(total))
+    return [
+        _header(receipt, supplier_name, receiver_name)
+        | {"line_count": totals.get(receipt.id, (0, 0))[0], "total_cost_kobo": totals.get(receipt.id, (0, 0))[1]}
+        for receipt, supplier_name, receiver_name in page_rows
+    ]

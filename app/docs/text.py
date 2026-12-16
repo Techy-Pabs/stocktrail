@@ -53,6 +53,13 @@ TAGS = [
         "pharmacy ignoring case. Suppliers are archived (`is_active: false`), never deleted.",
     },
     {
+        "name": "stock",
+        "description": "Receiving deliveries. **Owners and managers only**, because receipts show "
+        "cost prices. Each receipt line becomes a batch with its own batch number, expiry date and "
+        "unit cost, and its quantity goes into the stock ledger. The ledger can only be added to: "
+        "nothing in it is ever changed or deleted, so a mistake is corrected by a new movement.",
+    },
+    {
         "name": "health",
         "description": "Whether the API is running and can reach its database.",
     },

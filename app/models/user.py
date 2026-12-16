@@ -44,6 +44,10 @@ class User(Base):
         CheckConstraint("email = lower(email)", name="email_lowercase"),
         UniqueConstraint("email"),
         CheckConstraint("token_version >= 0", name="token_version_not_negative"),
+        # Lets stock tables reference (user_id, pharmacy_id) with a composite
+        # foreign key, so a receipt or movement is always recorded by a user of
+        # the same pharmacy (see the stock migration)
+        UniqueConstraint("id", "pharmacy_id", name="uq_users_id_pharmacy_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

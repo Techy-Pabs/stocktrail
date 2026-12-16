@@ -28,10 +28,15 @@ request, so a pharmacy only ever sees its own data.
   deleted.
 - **Barcodes.** EAN-13, UPC-A and EAN-8, with the check digit verified, and
   lookup by scanning.
+- **Receiving stock.** A delivery is recorded as one receipt with up to 200
+  lines. Each line becomes a batch with its own batch number, expiry date and
+  unit cost, saved all together or not at all.
+- **Stock ledger.** Every change in stock is a row the database refuses to
+  edit or delete, and quantities are always added up from it.
 - **Security.** Argon2 password hashing, the same 401 for every login or token
   failure, tokens that stop working after a password change, and strict
-  separation between pharmacies, down to database keys that will stop stock
-  records from ever pointing at another pharmacy's product or supplier.
+  separation between pharmacies, down to database keys that stop stock records
+  from ever pointing at another pharmacy's product, supplier or user.
 - **Conventions.** One error format and one paging format for every endpoint,
   and Swagger docs with examples on every endpoint.
 
@@ -124,6 +129,9 @@ token into **Authorize**.
 | GET | `/suppliers/{id}` | everyone | One supplier, archived or not |
 | POST | `/suppliers` | owner, manager | Add a supplier (name unique in your pharmacy, ignoring case) |
 | PATCH | `/suppliers/{id}` | owner, manager | Change any field; `is_active: false` archives, `true` restores |
+| POST | `/stock/receipts` | owner, manager | Receive a delivery: 1 to 200 lines, each becoming a batch |
+| GET | `/stock/receipts` | owner, manager | The pharmacy's receipts, newest first, paged. Filters: `supplier_id`, `received_from`, `received_to`. Sort: `received_at` |
+| GET | `/stock/receipts/{id}` | owner, manager | One receipt with its lines and costs |
 
 A user, product or supplier from another pharmacy is always a 404, never a
 403. No endpoint accepts a `pharmacy_id`. Users, products and suppliers are
@@ -138,8 +146,8 @@ request.
 | Role | Can do |
 | --- | --- |
 | `owner` | Everything, including managing the pharmacy's users (`/users`) |
-| `manager` | Their own account, and adding and changing products and suppliers |
-| `staff` | Their own account, and listing, reading and looking up products and suppliers |
+| `manager` | Their own account, adding and changing products and suppliers, and receiving stock (including seeing cost prices) |
+| `staff` | Their own account, and listing, reading and looking up products and suppliers. No access to receipts or cost prices |
 
 A pharmacy always keeps at least one active owner: the last one can't be
 demoted or deactivated (409). Users are never deleted, only deactivated, and a
@@ -179,6 +187,56 @@ barcode is `2012345678903`. The code, with a worked example, is in
 
 A barcode is unique within a pharmacy (a duplicate is a 409), but two
 pharmacies can stock the same product with the same barcode.
+
+## Receiving stock
+
+`POST /api/v1/stock/receipts` records a delivery. Each line is one batch of one
+product:
+
+```json
+{
+  "supplier_id": "…",
+  "reference": "INV-2026-0418",
+  "lines": [
+    {"product_id": "…", "batch_number": "PA2611", "expiry_date": "2028-11-30", "quantity": 50, "unit_cost_kobo": 35000},
+    {"product_id": "…", "batch_number": "AM2609", "expiry_date": "2027-09-30", "quantity": 24, "unit_cost_kobo": 120000}
+  ]
+}
+```
+
+- **All or nothing.** The receipt, its batches and their stock are saved in one
+  transaction. If any line has a problem, nothing is saved, and the error names
+  the line, counting from 0: `lines[1].expiry_date`.
+- **Expiry.** Stock that has already expired, or expires today, can't be
+  received. "Today" is the date in `PHARMACY_TIMEZONE` (Africa/Lagos by
+  default). Leave `expiry_date` out for products that don't expire.
+- **`received_at`** defaults to now and can't be in the future.
+- The supplier is optional. It and every product must be active and in your
+  pharmacy; another pharmacy's product gets the same "Product not found" error
+  as one that doesn't exist.
+
+**Who sees cost prices.** Only owners and managers. Receipts show what the
+pharmacy paid, so staff get a 403 on every receipt route, and the product
+routes staff can use only ever show the selling price.
+
+### The stock ledger
+
+Stocktrail doesn't store "how many are left" anywhere. Every change in stock is
+a row in a ledger (`stock_movements`), and stock on hand is the sum of its rows:
+
+| Movement | Quantity | When |
+| --- | --- | --- |
+| `received` | positive | A delivery arrived |
+| `sold` | negative | Sold to a customer (later slice) |
+| `returned` | positive | A customer brought it back (later slice) |
+| `adjusted` | either | A correction after a count (later slice) |
+| `written_off` | negative | Expired, damaged or lost (later slice) |
+
+**Why it is append only.** The database itself refuses to change or delete a
+receipt, a batch or a movement, even if a bug or a person with database access
+tries with an ordinary UPDATE or DELETE. A mistake is fixed by adding a new
+movement, so the history always shows what happened, when, and who recorded
+it, and the stock figure can always be explained row by row.
 
 ## Errors
 
@@ -248,7 +306,7 @@ a gitleaks secret scan on every pull request and every push to `main`.
 | Milestone | What it adds |
 | --- | --- |
 | 1. Foundation (done) | Accounts, roles, users, the product catalogue and barcodes |
-| 2. Stock in (in progress) | Suppliers and selling units (done); receiving stock in batches, each with a batch number, expiry date and cost price |
+| 2. Stock in (in progress) | Suppliers and selling units (done); receiving stock in batches with batch numbers, expiry dates and costs (done); showing stock levels (next) |
 | 3. Stock out with FEFO | Selling and dispensing, always taking from the batch that expires first |
 | 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock, and stock counts |
 | 5. Reports and hardening | Stock value, sales and reorder reports, rate limiting and audit logs |
