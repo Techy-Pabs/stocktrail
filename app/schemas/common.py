@@ -12,6 +12,12 @@ ExistingPassword = Annotated[str, Field(max_length=128)]
 LowercaseEmail = Annotated[EmailStr, AfterValidator(str.lower)]
 # Surrounding spaces removed, then must not be empty
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+# Digits, spaces, "+", "-" and brackets, with at least one digit:
+# "+234 803 555 0142", "0802-555-0177" and "(01) 555 0100" are all fine
+Phone = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=30, pattern=r"^[0-9+()\- ]*[0-9][0-9+()\- ]*$"),
+]
 
 
 class StrictRequest(BaseModel):

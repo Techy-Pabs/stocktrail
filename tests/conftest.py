@@ -217,28 +217,68 @@ def make_receipt(db):
 @pytest.fixture
 def add_movement(engine):
     """add_movement(batch_id, product_id, pharmacy_id, user_id, movement_type, quantity) -> saves one
-    ledger row with raw SQL (no API for sales or adjustments yet). reason and
-    created_at (default: now) are optional."""
+    ledger row with raw SQL (no API for adjustments or write-offs yet). reason
+    and created_at (default: now) are optional.
+
+    A sold movement must name a sale line, so for "sold" this first saves a
+    one-line sale (price 0) to hang it on. To test real selling, use the API."""
 
     def _add_movement(
         batch_id, product_id, pharmacy_id, user_id, movement_type, quantity, reason=None, created_at=None
     ):
         with engine.begin() as conn:
+            sale_line_id = None
+            if movement_type == "sold":
+                sale_id = conn.scalar(
+                    text(
+                        "INSERT INTO sales (pharmacy_id, sold_by, payment_method, total_kobo) "
+                        "VALUES (:pharmacy, :user, 'cash', 0) RETURNING id"
+                    ),
+                    {"pharmacy": pharmacy_id, "user": user_id},
+                )
+                sale_line_id = conn.scalar(
+                    text(
+                        "INSERT INTO sale_lines (pharmacy_id, sale_id, line_number, product_id, quantity, "
+                        "unit_price_kobo, line_total_kobo) VALUES (:pharmacy, :sale, 1, :product, :quantity, 0, 0) "
+                        "RETURNING id"
+                    ),
+                    {"pharmacy": pharmacy_id, "sale": sale_id, "product": product_id, "quantity": -quantity},
+                )
             conn.execute(
                 text(
-                    "INSERT INTO stock_movements "
-                    "(pharmacy_id, product_id, batch_id, movement_type, quantity, created_by, reason, created_at) "
+                    "INSERT INTO stock_movements (pharmacy_id, product_id, batch_id, movement_type, quantity, "
+                    "created_by, reason, created_at, sale_line_id) "
                     "VALUES (:pharmacy, :product, :batch, :type, :quantity, :user, :reason, "
-                    "COALESCE(CAST(:created_at AS timestamptz), now()))"
+                    "COALESCE(CAST(:created_at AS timestamptz), now()), :sale_line)"
                 ),
                 {
                     "pharmacy": pharmacy_id, "product": product_id, "batch": batch_id,
                     "type": movement_type, "quantity": quantity, "user": user_id,
-                    "reason": reason, "created_at": created_at,
+                    "reason": reason, "created_at": created_at, "sale_line": sale_line_id,
                 },
             )  # fmt: skip
 
     return _add_movement
+
+
+@pytest.fixture
+def freeze_now(monkeypatch):
+    """freeze_now(moment) -> the stock service's clock says it is that moment.
+    Everything that asks what "today" is (expiry, sellable stock, selling)
+    goes through it, so a test can stand either side of midnight in Lagos."""
+    from datetime import datetime
+
+    from app.services import stock
+
+    def _freeze(moment):
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return moment.astimezone(tz)
+
+        monkeypatch.setattr(stock, "datetime", FrozenDatetime)
+
+    return _freeze
 
 
 @pytest.fixture

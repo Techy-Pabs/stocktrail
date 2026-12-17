@@ -616,3 +616,15 @@ def test_today_is_the_pharmacys_today():
     late_evening_utc = datetime(2026, 12, 16, 23, 30, tzinfo=UTC)
 
     assert pharmacy_today(late_evening_utc) == date(2026, 12, 17)
+
+
+def test_a_receipt_uses_the_same_queries_for_1_or_50_lines(client, engine, owner, pharmacy, make_product):
+    products = [make_product(pharmacy, f"Product {n:02d}") for n in range(50)]
+
+    with statements_about(engine) as one_line:
+        assert receive(client, owner, [line(products[0])]).status_code == 201
+    with statements_about(engine) as fifty_lines:
+        assert receive(client, owner, [line(p, batch_number="B2") for p in products]).status_code == 201
+
+    # Every table's rows go in with one INSERT, not one per line
+    assert len(one_line) == len(fifty_lines)

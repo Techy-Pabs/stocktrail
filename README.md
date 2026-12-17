@@ -1,9 +1,10 @@
 # Stocktrail
 
 Stocktrail is an inventory API for Nigerian community pharmacies. It keeps
-each pharmacy's product catalogue and its stock in batches with expiry dates,
-listed soonest expiry first, so the batch that expires first can be used first
-(FEFO: first expired, first out).
+each pharmacy's product catalogue, its stock in batches with expiry dates, its
+customers and its sales. Every sale takes stock from the batch that expires
+first (FEFO: first expired, first out), and never sells stock on or after its
+expiry date.
 
 It is built for pharmacy owners, managers and counter staff, and for the apps
 and point-of-sale systems they use. There is no frontend yet: the API and its
@@ -13,7 +14,7 @@ Every pharmacy is a tenant. Every user belongs to exactly one pharmacy, and
 the API always takes the pharmacy from the logged in user, never from the
 request, so a pharmacy only ever sees its own data.
 
-## Features so far (Milestones 1 and 2)
+## Features so far (Milestones 1 and 2, and the start of 3)
 
 - **Pharmacies and accounts.** Registering creates a pharmacy and its owner in
   one step. Log in with email and password to get a token (JWT).
@@ -34,8 +35,14 @@ request, so a pharmacy only ever sees its own data.
 - **Stock ledger.** Every change in stock is a row the database refuses to
   edit or delete, and quantities are always added up from it. Owners and
   managers can search it by product, batch, type and date.
-- **Viewing stock.** Every product shows its quantity on hand, and its batches
-  are listed soonest expiry first with the days left until each one expires.
+- **Viewing stock.** Every product shows its quantity on hand and how much of
+  it can be sold today, and its batches are listed soonest expiry first with
+  the days left until each one expires.
+- **Selling.** Any user can sell. Each line takes stock from the batches that
+  expire soonest, skipping expired stock; prices are copied onto the sale, and
+  sales can't be changed. Two sales at the same moment can never sell the same
+  units twice.
+- **Customers.** The people a pharmacy sells to, with contact details only.
 - **Security.** Argon2 password hashing, the same 401 for every login or token
   failure, tokens that stop working after a password change, and strict
   separation between pharmacies, down to database keys that stop stock records
@@ -103,11 +110,13 @@ Step 4 returns the product:
   "is_active": true,
   "created_at": "2026-11-14T09:30:00Z",
   "updated_at": "2026-11-14T09:30:00Z",
-  "quantity_on_hand": 0
+  "quantity_on_hand": 0,
+  "quantity_sellable": 0
 }
 ```
 
-`quantity_on_hand` is 0 until you [receive some stock](#receiving-stock).
+`quantity_on_hand` and `quantity_sellable` are 0 until you
+[receive some stock](#receiving-stock).
 
 ## Endpoints
 
@@ -139,11 +148,18 @@ token into **Authorize**.
 | POST | `/stock/receipts` | owner, manager | Receive a delivery: 1 to 200 lines, each becoming a batch |
 | GET | `/stock/receipts` | owner, manager | The pharmacy's receipts, newest first, paged. Filters: `supplier_id`, `received_from`, `received_to`. Sort: `received_at` |
 | GET | `/stock/receipts/{id}` | owner, manager | One receipt with its lines and costs |
+| GET | `/customers` | everyone | The pharmacy's customers, paged. Filters: `q` (full name, phone or email), `is_active`. Sort: `full_name`, `created_at` |
+| GET | `/customers/{id}` | everyone | One customer, archived or not |
+| POST | `/customers` | everyone | Add a customer (full name, and optionally phone and email) |
+| PATCH | `/customers/{id}` | owner, manager | Change any field; `is_active: false` archives, `true` restores |
+| POST | `/sales` | everyone | Sell: 1 to 200 lines, each taken from stock soonest expiry first |
+| GET | `/sales` | everyone | Sales, newest first, paged; staff see only their own. Filters: `customer_id`, `sold_by`, `payment_method`, `from_date`, `to_date`. Sort: `sold_at` |
+| GET | `/sales/{id}` | everyone | One sale with its lines and the batches they came from; staff only their own |
 | GET | `/stock/movements` | owner, manager | The stock ledger, newest first, paged. Filters: `product_id`, `batch_id`, `movement_type`, `from_date`, `to_date`. Sort: `created_at` |
 
-A user, product or supplier from another pharmacy is always a 404, never a
-403. No endpoint accepts a `pharmacy_id`. Users, products and suppliers are
-never deleted, so there is no DELETE route.
+A user, product, supplier, customer or sale from another pharmacy is always a
+404, never a 403. No endpoint accepts a `pharmacy_id`. Nothing is ever
+deleted, so there is no DELETE route.
 
 ## Roles
 
@@ -154,8 +170,8 @@ request.
 | Role | Can do |
 | --- | --- |
 | `owner` | Everything, including managing the pharmacy's users (`/users`) |
-| `manager` | Their own account, adding and changing products and suppliers, receiving stock, and seeing cost prices and the stock ledger |
-| `staff` | Their own account, and listing, reading and looking up products and suppliers, with quantities and batches. No access to cost prices, receipts or the ledger |
+| `manager` | Their own account, adding and changing products, suppliers and customers, receiving stock, seeing cost prices and the stock ledger, and every sale |
+| `staff` | Their own account; listing, reading and looking up products and suppliers, with quantities and batches; selling, and seeing their own sales; listing, reading and adding customers. No access to cost prices, receipts, the ledger or anyone else's sales |
 
 A pharmacy always keeps at least one active owner: the last one can't be
 demoted or deactivated (409). Users are never deleted, only deactivated, and a
@@ -252,6 +268,10 @@ including stock that has expired but hasn't been written off.
 
 - **`days_until_expiry`** counts from today in `PHARMACY_TIMEZONE`: 0 on the
   expiry date itself, negative after it, and null if the batch doesn't expire.
+- **`sellable`** says whether a sale can take from the batch today: it has
+  stock left, and no expiry date or one after today. Products have the same
+  idea as a total: `quantity_sellable` is the part of `quantity_on_hand` that
+  can be sold today.
 - **`in_stock`** is `true` by default, which hides empty batches. Send
   `in_stock=false` to see every batch ever received.
 - **`unit_cost_kobo`** is only there for owners and managers.
@@ -266,10 +286,9 @@ less stock expires on the shelf. Batches are always listed in that order:
 3. With the same expiry date, the one received first.
 4. If those are equal too, by id, so the order never changes between requests.
 
-For counter staff, the first batch on the list that hasn't expired is the one
-to take from. Milestone 3 will sell from batches in this same order. A batch
-that has expired but still has stock is at the top with a negative
-`days_until_expiry`: it needs taking off the shelf, not selling.
+Sales take stock in exactly this order (see [Selling](#selling)). A batch
+that has expired, or expires today, but still has stock is at the top with
+`sellable: false`: it needs taking off the shelf, not selling.
 
 ### The stock ledger
 
@@ -300,6 +319,105 @@ happened to one product in December:
 
 `GET /api/v1/stock/movements?product_id=…&from_date=2026-12-01&to_date=2026-12-31`
 
+## Selling
+
+`POST /api/v1/sales` sells one or more products:
+
+```json
+{
+  "customer_id": "…",
+  "payment_method": "transfer",
+  "lines": [
+    {"product_id": "…paracetamol…", "quantity": 15},
+    {"product_id": "…amoxicillin…", "quantity": 1}
+  ]
+}
+```
+
+`payment_method` is `cash`, `transfer` or `pos`. The customer is optional. The
+seller is the logged in user and the time is the server's clock: neither can
+be sent. Each product may appear once per sale.
+
+### How FEFO allocation works
+
+Each line takes its stock from the product's **sellable** batches, in the
+[FEFO order](#the-fefo-order): the soonest expiry first, then the oldest
+received. A batch is sellable when it has stock left and its expiry date is
+after today in `PHARMACY_TIMEZONE`. Stock is never sold on its expiry date or
+after it. The line takes everything it can from the first batch, then moves
+on to the next.
+
+**A worked example.** On 17 December 2026 the pharmacy has four batches of
+paracetamol:
+
+| Batch | Expires | Left | Sellable? |
+| --- | --- | --- | --- |
+| PA2411 | 2026-12-10 | 6 | No: expired |
+| PA2412 | 2026-12-17 | 4 | No: expires today |
+| PA2503 | 2027-03-31 | 12 | Yes |
+| PA2611 | 2028-11-30 | 50 | Yes |
+
+`quantity_on_hand` is 72, and `quantity_sellable` is 62. A sale of 15 skips
+the first two batches, takes all 12 from PA2503, and the other 3 from PA2611.
+The response shows exactly that:
+
+```json
+"allocations": [
+  {"batch_id": "…", "batch_number": "PA2503", "expiry_date": "2027-03-31", "quantity": 12},
+  {"batch_id": "…", "batch_number": "PA2611", "expiry_date": "2028-11-30", "quantity": 3}
+]
+```
+
+Each allocation is one `sold` movement in the ledger, linked to its sale line.
+PA2503 is now empty, so it leaves the default (`in_stock=true`) batch list.
+
+**Not enough stock.** If any line can't be filled from sellable stock, nothing
+is sold, and the 409 lists every short line:
+
+```json
+{
+  "error": {
+    "code": "insufficient_stock",
+    "message": "There isn't enough sellable stock for every line, so nothing was sold",
+    "details": [
+      {"field": "lines[0].quantity", "product_id": "…", "requested": 80, "available": 62}
+    ]
+  }
+}
+```
+
+**Two sales at once.** Each sale locks its products' rows before it reads any
+stock, so two sales of the same product run one after the other, and the
+second sees what the first took. They can't both sell the last unit. The
+products are always locked in id order, so two sales of the same products in
+different orders can't each wait for the other (a deadlock).
+
+### Why sales can't be changed
+
+A sale records what happened at the counter: what left the shelf, at what
+price, who sold it and how it was paid. The database refuses to change or
+delete a sale or a sale line, as it does for the ledger. That keeps the sales
+history, the stock figures and the takings in agreement, for audits too. The
+price is copied onto the line when it is sold, so changing a product's price
+later doesn't touch past sales. A mistake will be put right with a new record,
+never by editing the sale. There is no API for that yet.
+
+### Who sees what
+
+- Everyone can sell, and sees each sale's prices and totals: what the customer
+  paid. No sale response includes a cost price.
+- Owners and managers see every sale in the pharmacy. Staff see only the
+  sales they made; anyone else's sale is a 404 to them.
+- Everyone can add and look up customers; only owners and managers can change
+  or archive them.
+
+### Customers
+
+A customer has a full name, and optionally a phone number and email. That's
+all: there is no notes field, because Stocktrail must not store medical or
+prescription information. Two customers can have the same name. Customers are
+archived (`is_active: false`), never deleted.
+
 ## Errors
 
 Every error, from every endpoint, has the same shape:
@@ -323,7 +441,7 @@ Every error, from every endpoint, has the same shape:
 | 403 | `forbidden` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` |
-| 409 | `conflict` |
+| 409 | `conflict`, or `insufficient_stock` for a sale that can't be filled |
 | 422 | `validation_error` (`details` lists each problem; submitted values are never echoed) |
 | 500 | `internal_error` (generic message; the real error is only in the server log) |
 | 503 | `service_unavailable` (health check: database unreachable) |
@@ -369,7 +487,7 @@ a gitleaks secret scan on every pull request and every push to `main`.
 | --- | --- |
 | 1. Foundation (done) | Accounts, roles, users, the product catalogue and barcodes |
 | 2. Stock in (done) | Suppliers and selling units, receiving stock in batches with batch numbers, expiry dates and costs, stock levels, batches by expiry and the stock ledger |
-| 3. Stock out with FEFO | Selling and dispensing, always taking from the batch that expires first |
+| 3. Stock out with FEFO (in progress) | Customers and selling, always taking from the batch that expires first (done); dispensing to come |
 | 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock, and stock counts |
 | 5. Reports and hardening | Stock value, sales and reorder reports, rate limiting and audit logs |
 | 6. Demo and launch | A demo pharmacy, deployment and launch |

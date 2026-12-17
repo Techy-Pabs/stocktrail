@@ -16,6 +16,7 @@ the apps and point-of-sale systems they use.
    with `GET /api/v1/products/barcode/{code}`.
 4. Receive a delivery with `POST /api/v1/stock/receipts`, then see what is in stock
    with `GET /api/v1/products` and `GET /api/v1/products/{product_id}/batches`.
+5. Sell with `POST /api/v1/sales`: stock is taken from the batch that expires first.
 
 **Conventions**
 
@@ -63,6 +64,20 @@ TAGS = [
         "receipt line becomes a batch with its own batch number, expiry date and unit cost, and "
         "its quantity goes into the stock ledger. The ledger can only be added to: "
         "nothing in it is ever changed or deleted, so a mistake is corrected by a new movement.",
+    },
+    {
+        "name": "customers",
+        "description": "The people your pharmacy sells to. Everyone can list, read and add "
+        "customers; **owners and managers** can change and archive them. Contact details only: "
+        "Stocktrail doesn't store medical or prescription information. Customers are archived "
+        "(`is_active: false`), never deleted.",
+    },
+    {
+        "name": "sales",
+        "description": "Selling. Everyone can sell; owners and managers see every sale, staff only "
+        "their own. Each line takes stock from the batches that expire soonest (first expired, "
+        "first out), never from a batch on or after its expiry date. Prices are copied onto the "
+        "sale, and sales can't be changed or deleted.",
     },
     {
         "name": "health",

@@ -62,6 +62,8 @@ class ApiError(Exception):
     """An error with a status code, sent to the client in the shared format."""
 
     status_code = status.HTTP_400_BAD_REQUEST
+    # The error.code sent; None means the usual code for the status (CODES)
+    code: str | None = None
 
     def __init__(
         self,
@@ -100,15 +102,22 @@ class Conflict(ApiError):
     status_code = status.HTTP_409_CONFLICT
 
 
+class InsufficientStock(Conflict):
+    """Not enough sellable stock for one or more lines of a sale."""
+
+    code = "insufficient_stock"
+
+
 def error_response(
     status_code: int,
     message: str | None = None,
     details: list[dict[str, Any]] | None = None,
     headers: dict[str, str] | None = None,
+    code: str | None = None,
 ) -> JSONResponse:
     body = ErrorResponse(
         error=ErrorBody(
-            code=CODES.get(status_code, "error"),
+            code=code or CODES.get(status_code, "error"),
             message=message or MESSAGES.get(status_code, "Error"),
             details=details or [],
         )
@@ -174,7 +183,7 @@ def validation_details(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     def api_error_handler(request: Request, exc: ApiError):
-        return error_response(exc.status_code, exc.message, exc.details, exc.headers)
+        return error_response(exc.status_code, exc.message, exc.details, exc.headers, exc.code)
 
     @app.exception_handler(StarletteHTTPException)
     def http_error_handler(request: Request, exc: StarletteHTTPException):

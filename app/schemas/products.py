@@ -101,3 +101,6 @@ class ProductResponse(ProductFields):
     model_config = ConfigDict(json_schema_extra={"examples": [examples.PRODUCT]})
 
     quantity_on_hand: int = Field(description="Units in stock now, across all batches (expired ones included)")
+    quantity_sellable: int = Field(
+        description="The part of quantity_on_hand that can be sold today: not expired, and not expiring today"
+    )
