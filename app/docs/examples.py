@@ -88,9 +88,10 @@ PRODUCT = {
     "created_at": CREATED,
     "updated_at": CREATED,
     "quantity_on_hand": 62,
+    "quantity_sellable": 62,
 }
 # Just added, so nothing received yet
-NEW_PRODUCT = PRODUCT | {"quantity_on_hand": 0}
+NEW_PRODUCT = PRODUCT | {"quantity_on_hand": 0, "quantity_sellable": 0}
 AMOXICILLIN = {
     "id": AMOXICILLIN_ID,
     "name": "Amoxicillin 250 mg/5 ml Suspension, 100 ml",
@@ -105,6 +106,7 @@ AMOXICILLIN = {
     "created_at": CREATED,
     "updated_at": UPDATED,
     "quantity_on_hand": 24,
+    "quantity_sellable": 24,
 }
 CREATE_PRODUCT = {
     "name": "Paracetamol 500 mg Tablets",
@@ -262,6 +264,7 @@ BATCH_FOR_STAFF = {
     "quantity_left": 12,
     "received_at": CREATED,
     "receipt_id": "a3c5e7f9-1b2d-4c4e-8a6c-8e0a2c4e6a8c",
+    "sellable": True,
 }
 BATCH_2_FOR_STAFF = {
     "id": PARACETAMOL_BATCH_ID,
@@ -271,6 +274,7 @@ BATCH_2_FOR_STAFF = {
     "quantity_left": 50,
     "received_at": RECEIVED,
     "receipt_id": RECEIPT_ID,
+    "sellable": True,
 }
 BATCH = BATCH_FOR_STAFF | {"unit_cost_kobo": 34000}
 BATCH_2 = BATCH_2_FOR_STAFF | {"unit_cost_kobo": 35000}
@@ -299,6 +303,122 @@ MOVEMENT_2 = MOVEMENT | {
     "quantity": 24,
 }
 MOVEMENT_PAGE = {"items": [MOVEMENT, MOVEMENT_2], "total": 2, "limit": 20, "offset": 0}
+
+# --- Customers -------------------------------------------------------------------
+# Made-up people, with phone numbers from the 555 range and example.com emails
+
+CUSTOMER_ID = "5f7b9d1e-3a6c-4d8f-9b1d-2f4b6d8f0a2c"
+CUSTOMER = {
+    "id": CUSTOMER_ID,
+    "full_name": "Chidinma Eze",
+    "phone": "+234 803 555 0163",
+    "email": "chidinma.eze@example.com",
+    "is_active": True,
+    "created_at": CREATED,
+    "updated_at": CREATED,
+}
+CUSTOMER_2 = {
+    "id": "6a8c0e2f-4b7d-4e9a-8c2e-3a5c7e9a1b3d",
+    "full_name": "Emeka Nwosu",
+    "phone": "0805 555 0191",
+    "email": None,
+    "is_active": True,
+    "created_at": CREATED,
+    "updated_at": UPDATED,
+}
+CREATE_CUSTOMER = {"full_name": "Chidinma Eze", "phone": "+234 803 555 0163", "email": "chidinma.eze@example.com"}
+UPDATE_CUSTOMER = [{"phone": "0805 555 0191"}, {"is_active": False}, {"email": None}]
+CUSTOMER_PAGE = {"items": [CUSTOMER, CUSTOMER_2], "total": 2, "limit": 20, "offset": 0}
+
+# --- Sales ---------------------------------------------------------------------
+# 15 packs of paracetamol take all 12 left in PA2503 (it expires first), then
+# 3 from PA2611: the batches in BATCH_PAGE. Prices are the products' selling prices.
+
+SALE_ID = "7b9d1f3a-5c8e-4fab-9d3f-4b6d8f0a2c4e"
+SOLD = "2026-12-17T11:20:00Z"
+CREATE_SALE = {
+    "customer_id": CUSTOMER_ID,
+    "payment_method": "transfer",
+    "lines": [{"product_id": PARACETAMOL_ID, "quantity": 15}, {"product_id": AMOXICILLIN_ID, "quantity": 1}],
+}
+SALE = {
+    "id": SALE_ID,
+    "customer": {"id": CUSTOMER_ID, "full_name": "Chidinma Eze"},
+    "sold_by": {"id": STAFF_ID, "full_name": "Tunde Bakare"},
+    "payment_method": "transfer",
+    "sold_at": SOLD,
+    "total_kobo": 935000,
+    "lines": [
+        {
+            "product_id": PARACETAMOL_ID,
+            "product_name": "Paracetamol 500 mg Tablets",
+            "barcode": PARACETAMOL_BARCODE,
+            "unit": "pack",
+            "quantity": 15,
+            "unit_price_kobo": 50000,
+            "line_total_kobo": 750000,
+            "allocations": [
+                {
+                    "batch_id": BATCH_FOR_STAFF["id"],
+                    "batch_number": "PA2503",
+                    "expiry_date": "2027-03-31",
+                    "quantity": 12,
+                },
+                {
+                    "batch_id": PARACETAMOL_BATCH_ID,
+                    "batch_number": "PA2611",
+                    "expiry_date": "2028-11-30",
+                    "quantity": 3,
+                },
+            ],
+        },
+        {
+            "product_id": AMOXICILLIN_ID,
+            "product_name": "Amoxicillin 250 mg/5 ml Suspension, 100 ml",
+            "barcode": AMOXICILLIN_BARCODE,
+            "unit": "bottle",
+            "quantity": 1,
+            "unit_price_kobo": 185000,
+            "line_total_kobo": 185000,
+            "allocations": [
+                {"batch_id": AMOXICILLIN_BATCH_ID, "batch_number": "AM2609", "expiry_date": "2027-09-30", "quantity": 1}
+            ],
+        },
+    ],
+}
+SALE_SUMMARY = {
+    "id": SALE_ID,
+    "customer": {"id": CUSTOMER_ID, "full_name": "Chidinma Eze"},
+    "sold_by": {"id": STAFF_ID, "full_name": "Tunde Bakare"},
+    "payment_method": "transfer",
+    "sold_at": SOLD,
+    "total_kobo": 935000,
+    "line_count": 2,
+}
+SALE_PAGE = {"items": [SALE_SUMMARY], "total": 1, "limit": 20, "offset": 0}
+INSUFFICIENT_STOCK = {
+    "error": {
+        "code": "insufficient_stock",
+        "message": "There isn't enough sellable stock for every line, so nothing was sold",
+        "details": [
+            {"field": "lines[0].quantity", "product_id": PARACETAMOL_ID, "requested": 80, "available": 62},
+        ],
+    }
+}
+SALE_LINE_ERROR = {
+    "error": {
+        "code": "validation_error",
+        "message": "The request contains invalid data",
+        "details": [
+            {
+                "location": "body",
+                "field": "lines[1].product_id",
+                "message": "This product is already on lines[0]: send it as one line with the total quantity",
+            },
+            {"location": "body", "field": "lines[2].product_id", "message": "Product not found"},
+        ],
+    }
+}
 
 # --- Health and errors -----------------------------------------------------------
 

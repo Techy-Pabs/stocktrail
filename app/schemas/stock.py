@@ -116,6 +116,10 @@ class BatchResponse(BaseModel):
     quantity_left: int
     received_at: datetime
     receipt_id: uuid.UUID
+    sellable: bool = Field(
+        description="Whether a sale can take from this batch today: it has stock left, and no expiry date "
+        "or one after today"
+    )
 
 
 class BatchWithCostResponse(BatchResponse):

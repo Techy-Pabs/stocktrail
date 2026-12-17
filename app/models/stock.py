@@ -48,6 +48,8 @@ MOVEMENT_SIGN_CHECK_SQL = (
     " OR (movement_type IN ('sold', 'written_off') AND quantity < 0)"
     " OR (movement_type = 'adjusted' AND quantity <> 0)"
 )
+# A sold movement always says which sale line it was for, and only a sold one may
+SALE_LINE_CHECK_SQL = "(movement_type = 'sold') = (sale_line_id IS NOT NULL)"
 
 
 def _uuid_pk() -> Mapped[uuid.UUID]:
@@ -85,6 +87,12 @@ class StockReceipt(Base):
 
 class Batch(Base):
     """One batch of one product from one receipt. Never changed or deleted."""
+
+    # Don't read created_at back after an INSERT. Fetching it (with RETURNING)
+    # makes SQLAlchemy insert one row per statement; without it, all the rows
+    # of a receipt or sale go in one statement. Nothing reads created_at right
+    # after saving: responses are loaded again with a fresh query.
+    __mapper_args__ = {"eager_defaults": False}
 
     __tablename__ = "batches"
     __table_args__ = (
@@ -124,12 +132,19 @@ class StockMovement(Base):
     """One row of the stock ledger. Never changed or deleted: a correction is
     a new movement. Stock on hand is the sum of quantity."""
 
+    # Don't read created_at back after an INSERT. Fetching it (with RETURNING)
+    # makes SQLAlchemy insert one row per statement; without it, all the rows
+    # of a receipt or sale go in one statement. Nothing reads created_at right
+    # after saving: responses are loaded again with a fresh query.
+    __mapper_args__ = {"eager_defaults": False}
+
     __tablename__ = "stock_movements"
     __table_args__ = (
         CheckConstraint(MOVEMENT_TYPE_CHECK_SQL, name="movement_type_valid"),
         CheckConstraint("quantity <> 0", name="quantity_not_zero"),
         CheckConstraint(MOVEMENT_SIGN_CHECK_SQL, name="quantity_sign_matches_type"),
         CheckConstraint("length(trim(reason)) > 0", name="reason_not_blank"),
+        CheckConstraint(SALE_LINE_CHECK_SQL, name="sale_line_only_for_sold"),
         # The batch belongs to this movement's product AND pharmacy
         ForeignKeyConstraint(
             ["batch_id", "product_id", "pharmacy_id"],
@@ -139,9 +154,16 @@ class StockMovement(Base):
         ForeignKeyConstraint(["receipt_id", "pharmacy_id"], ["stock_receipts.id", "stock_receipts.pharmacy_id"]),
         # The user who recorded it is in the movement's pharmacy
         ForeignKeyConstraint(["created_by", "pharmacy_id"], ["users.id", "users.pharmacy_id"]),
+        # The sale line, if any, is for this movement's product and pharmacy
+        ForeignKeyConstraint(
+            ["sale_line_id", "product_id", "pharmacy_id"],
+            ["sale_lines.id", "sale_lines.product_id", "sale_lines.pharmacy_id"],
+        ),
         # Stock on hand per product, and per batch
         Index("ix_stock_movements_pharmacy_id_product_id", "pharmacy_id", "product_id"),
         Index("ix_stock_movements_batch_id", "batch_id"),
+        # Which batches a sale line was taken from
+        Index("ix_stock_movements_sale_line_id", "sale_line_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -153,5 +175,7 @@ class StockMovement(Base):
     quantity: Mapped[int] = mapped_column(Integer)
     receipt_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     reason: Mapped[str | None] = mapped_column(String(500))
+    # The sale line this stock was sold on: set on sold movements, and only them
+    sale_line_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

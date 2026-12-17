@@ -7,7 +7,6 @@ import pytest
 
 from app.main import app
 from app.models import Pharmacy, Role
-from app.services import stock as service
 from app.services.stock import batch_quantities, pharmacy_today
 from tests.helpers import assert_error, assert_unauthorized, headers_for, statements_about
 
@@ -49,21 +48,6 @@ def paracetamol(pharmacy, make_product):
 @pytest.fixture
 def amoxicillin(pharmacy, make_product):
     return make_product(pharmacy, "Amoxicillin Suspension")
-
-
-@pytest.fixture
-def freeze_now(monkeypatch):
-    """freeze_now(moment) -> the stock service's clock says it is that moment."""
-
-    def _freeze(moment):
-        class FrozenDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return moment.astimezone(tz)
-
-        monkeypatch.setattr(service, "datetime", FrozenDatetime)
-
-    return _freeze
 
 
 def get(client, user, path, **params):
@@ -207,6 +191,7 @@ def test_batch_fields_for_owner_manager_and_staff(client, owner, manager, staff,
         "quantity_left": 50,
         "received_at": "2026-01-05T09:00:00Z",
         "receipt_id": str(receipt["id"]),
+        "sellable": True,
     }
 
     page = {"total": 1, "limit": 20, "offset": 0}
@@ -337,6 +322,15 @@ def test_staff_never_see_a_cost_on_any_get_route(
         "supplier_id": make_supplier(pharmacy).id,
         "receipt_id": receipt["id"],
         "user_id": staff.id,
+        "customer_id": client.post(
+            "/api/v1/customers", json={"full_name": "Chidinma Eze"}, headers=headers_for(staff)
+        ).json()["id"],
+        # Staff can only open their own sales
+        "sale_id": client.post(
+            "/api/v1/sales",
+            json={"payment_method": "cash", "lines": [{"product_id": str(paracetamol.id), "quantity": 1}]},
+            headers=headers_for(staff),
+        ).json()["id"],
     }
     readable = set()
     for path, operations in app.openapi()["paths"].items():
@@ -349,7 +343,7 @@ def test_staff_never_see_a_cost_on_any_get_route(
         costs = {key for key in keys_in(response.json()) if "cost" in key}
         assert not costs, f"{path} shows staff {costs}"
 
-    assert "/api/v1/products/{product_id}/batches" in readable
+    assert {"/api/v1/products/{product_id}/batches", "/api/v1/sales/{sale_id}", "/api/v1/sales"} <= readable
     # The same check does find the cost in an owner's response
     assert "unit_cost_kobo" in keys_in(batches(client, owner, paracetamol))
 

@@ -88,9 +88,13 @@ PharmacyProduct = Annotated[Product, Depends(pharmacy_product)]
 
 def with_quantities(db: Session, pharmacy_id: uuid.UUID, products: list[Product]) -> list[ProductResponse]:
     """The products as responses, with their stock from ONE query however many there are."""
-    quantities = stock.quantities_on_hand(db, pharmacy_id, [product.id for product in products])
+    levels = stock.stock_levels(db, pharmacy_id, [product.id for product in products])
     return [
-        ProductResponse(**ProductFields.model_validate(product).model_dump(), quantity_on_hand=quantities[product.id])
+        ProductResponse(
+            **ProductFields.model_validate(product).model_dump(),
+            quantity_on_hand=levels[product.id].on_hand,
+            quantity_sellable=levels[product.id].sellable,
+        )
         for product in products
     ]
 
@@ -210,7 +214,8 @@ def list_product_batches(
     """A product's batches in the order to use them up (FEFO: first expired,
     first out): soonest expiry first, batches that don't expire last, then the
     oldest received. Expired batches that still have stock are listed too, with
-    a negative `days_until_expiry`.
+    a negative `days_until_expiry`. `sellable` says whether a sale can take
+    from the batch today: it has stock left and doesn't expire today or earlier.
 
     Owners and managers also see each batch's `unit_cost_kobo`. For staff the
     field is left out.

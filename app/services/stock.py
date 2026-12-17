@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import BigInteger, Select, and_, cast, func, select
+from sqlalchemy import BigInteger, ColumnElement, Select, and_, cast, func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.core.config import settings
@@ -37,16 +37,62 @@ def quantities_on_hand(db: Session, pharmacy_id: uuid.UUID, product_ids: Iterabl
 
     Every product asked about is in the result; one with no movements has 0.
     """
+    return {product_id: level.on_hand for product_id, level in stock_levels(db, pharmacy_id, product_ids).items()}
+
+
+# --- Sellable stock ---------------------------------------------------------------
+# A batch is sellable when it has stock left and hasn't reached its expiry
+# date: no expiry date, or one AFTER today in the pharmacies' time zone. A
+# batch can't be sold on its expiry date. The rule is written twice, once for
+# SQL and once for Python, and tests/test_sales.py checks they agree.
+
+
+def sellable_expiry(today: date) -> ColumnElement[bool]:
+    """SQL: the batch's expiry date still allows it to be sold today."""
+    return or_(Batch.expiry_date.is_(None), Batch.expiry_date > today)
+
+
+def is_sellable(expiry_date: date | None, quantity_left: int, today: date) -> bool:
+    return quantity_left > 0 and (expiry_date is None or expiry_date > today)
+
+
+@dataclass(frozen=True)
+class StockLevel:
+    on_hand: int  # everything on the shelf, expired included
+    sellable: int  # only what may be sold today
+
+
+def stock_levels(db: Session, pharmacy_id: uuid.UUID, product_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, StockLevel]:
+    """Quantity on hand and quantity sellable for many products, in ONE query.
+
+    Every product asked about is in the result; one with no movements has 0 of both.
+    """
     wanted = set(product_ids)
     if not wanted:
         return {}
-    rows = db.execute(
-        select(StockMovement.product_id, func.sum(StockMovement.quantity))
+    today = pharmacy_today()
+    # Step 1 (the inner query): what is left in each batch
+    per_batch = (
+        select(
+            StockMovement.product_id,
+            func.sum(StockMovement.quantity).label("left"),
+            sellable_expiry(today).label("in_date"),
+        )
+        .join(Batch, Batch.id == StockMovement.batch_id)
         .where(StockMovement.pharmacy_id == pharmacy_id, StockMovement.product_id.in_(wanted))
-        .group_by(StockMovement.product_id)
+        .group_by(StockMovement.product_id, Batch.id)
+        .subquery()
+    )
+    # Step 2: add the batches up per product. FILTER adds only the rows that
+    # match, so the sellable total skips expired and empty batches.
+    sellable = func.sum(per_batch.c.left).filter(and_(per_batch.c.in_date, per_batch.c.left > 0))
+    rows = db.execute(
+        select(per_batch.c.product_id, func.sum(per_batch.c.left), func.coalesce(sellable, 0)).group_by(
+            per_batch.c.product_id
+        )
     ).all()
-    found = {product_id: int(total) for product_id, total in rows}
-    return {product_id: found.get(product_id, 0) for product_id in wanted}
+    found = {product_id: StockLevel(int(on_hand), int(sellable)) for product_id, on_hand, sellable in rows}
+    return {product_id: found.get(product_id, StockLevel(0, 0)) for product_id in wanted}
 
 
 # First expired, first out: soonest expiry first, batches that don't expire
@@ -55,22 +101,39 @@ def quantities_on_hand(db: Session, pharmacy_id: uuid.UUID, product_ids: Iterabl
 FEFO_ORDER = (Batch.expiry_date.asc().nulls_last(), StockReceipt.received_at.asc(), Batch.id.asc())
 
 
-def product_batches_query(pharmacy_id: uuid.UUID, product_id: uuid.UUID, *, in_stock_only: bool = False) -> Select:
-    """A product's batches as (Batch, received_at, quantity_left) rows (no
-    order: the caller sorts, normally by FEFO_ORDER).
+def batches_query(
+    pharmacy_id: uuid.UUID,
+    product_ids: Iterable[uuid.UUID],
+    *,
+    in_stock_only: bool = False,
+    sellable_on: date | None = None,
+) -> Select:
+    """Batches of these products as (Batch, received_at, quantity_left) rows
+    (no order: the caller sorts, normally by FEFO_ORDER).
 
-    in_stock_only leaves out batches with nothing left.
+    in_stock_only leaves out batches with nothing left. sellable_on leaves out
+    everything that can't be sold on that date: empty, expired, or expiring
+    that day.
     """
     left = func.coalesce(func.sum(StockMovement.quantity), 0)
     query = (
         select(Batch, StockReceipt.received_at, left.label("quantity_left"))
         .join(StockReceipt, StockReceipt.id == Batch.receipt_id)
         .outerjoin(StockMovement, StockMovement.batch_id == Batch.id)
-        .where(Batch.pharmacy_id == pharmacy_id, Batch.product_id == product_id)
+        .where(Batch.pharmacy_id == pharmacy_id, Batch.product_id.in_(set(product_ids)))
         .group_by(Batch.id, StockReceipt.id)
     )
+    if sellable_on is not None:
+        query = query.where(sellable_expiry(sellable_on))
     # HAVING filters on the total, after the movements are added up (WHERE runs before)
-    return query.having(left > 0) if in_stock_only else query
+    if in_stock_only or sellable_on is not None:
+        query = query.having(left > 0)
+    return query
+
+
+def product_batches_query(pharmacy_id: uuid.UUID, product_id: uuid.UUID, *, in_stock_only: bool = False) -> Select:
+    """One product's batches: see batches_query."""
+    return batches_query(pharmacy_id, [product_id], in_stock_only=in_stock_only)
 
 
 @dataclass(frozen=True)
@@ -106,6 +169,7 @@ def batch_details(rows: Iterable, *, include_cost: bool) -> list[dict[str, Any]]
             "quantity_left": int(left),
             "received_at": received_at,
             "receipt_id": batch.receipt_id,
+            "sellable": is_sellable(batch.expiry_date, int(left), today),
         }
         if include_cost:
             item["unit_cost_kobo"] = batch.unit_cost_kobo

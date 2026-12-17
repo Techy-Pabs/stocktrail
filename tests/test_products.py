@@ -73,7 +73,7 @@ def test_create_product(client, owner, db):
     body = response.json()
     assert set(body) == {
         "id", "name", "generic_name", "strength", "form", "unit", "barcode", "reorder_level",
-        "selling_price_kobo", "is_active", "created_at", "updated_at", "quantity_on_hand",
+        "selling_price_kobo", "is_active", "created_at", "updated_at", "quantity_on_hand", "quantity_sellable",
     }  # fmt: skip
     assert {k: body[k] for k in PARACETAMOL} == PARACETAMOL
     assert body["is_active"] is True
