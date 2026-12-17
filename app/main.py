@@ -16,7 +16,7 @@ app = FastAPI(
     title="Stocktrail",
     summary="Inventory API for Nigerian community pharmacies",
     description=API_DESCRIPTION,
-    version="0.5.0",
+    version="0.6.0",
     openapi_tags=TAGS,
 )
 

@@ -1,9 +1,9 @@
 # Stocktrail
 
 Stocktrail is an inventory API for Nigerian community pharmacies. It keeps
-each pharmacy's product catalogue and, as the next milestones land, its stock
-in batches with expiry dates, so the batch that expires first is always sold
-first (FEFO: first expired, first out).
+each pharmacy's product catalogue and its stock in batches with expiry dates,
+listed soonest expiry first, so the batch that expires first can be used first
+(FEFO: first expired, first out).
 
 It is built for pharmacy owners, managers and counter staff, and for the apps
 and point-of-sale systems they use. There is no frontend yet: the API and its
@@ -13,7 +13,7 @@ Every pharmacy is a tenant. Every user belongs to exactly one pharmacy, and
 the API always takes the pharmacy from the logged in user, never from the
 request, so a pharmacy only ever sees its own data.
 
-## Features so far (Milestone 1 and the start of Milestone 2)
+## Features so far (Milestones 1 and 2)
 
 - **Pharmacies and accounts.** Registering creates a pharmacy and its owner in
   one step. Log in with email and password to get a token (JWT).
@@ -32,7 +32,10 @@ request, so a pharmacy only ever sees its own data.
   lines. Each line becomes a batch with its own batch number, expiry date and
   unit cost, saved all together or not at all.
 - **Stock ledger.** Every change in stock is a row the database refuses to
-  edit or delete, and quantities are always added up from it.
+  edit or delete, and quantities are always added up from it. Owners and
+  managers can search it by product, batch, type and date.
+- **Viewing stock.** Every product shows its quantity on hand, and its batches
+  are listed soonest expiry first with the days left until each one expires.
 - **Security.** Argon2 password hashing, the same 401 for every login or token
   failure, tokens that stop working after a password change, and strict
   separation between pharmacies, down to database keys that stop stock records
@@ -99,9 +102,12 @@ Step 4 returns the product:
   "selling_price_kobo": 50000,
   "is_active": true,
   "created_at": "2026-11-14T09:30:00Z",
-  "updated_at": "2026-11-14T09:30:00Z"
+  "updated_at": "2026-11-14T09:30:00Z",
+  "quantity_on_hand": 0
 }
 ```
+
+`quantity_on_hand` is 0 until you [receive some stock](#receiving-stock).
 
 ## Endpoints
 
@@ -120,9 +126,10 @@ token into **Authorize**.
 | GET | `/users/{id}` | owner | One user |
 | PATCH | `/users/{id}` | owner | Change full name, role or active flag |
 | POST | `/users/{id}/reset-password` | owner | Set a new starting password for another user; their old tokens stop working. Your own id is a 400: use `/me/password` |
-| GET | `/products` | everyone | The pharmacy's products, paged. Filters: `q` (name or generic name), `form`, `is_active`. Sort: `name`, `created_at`, `selling_price_kobo` |
+| GET | `/products` | everyone | The pharmacy's products with their quantity on hand, paged. Filters: `q` (name or generic name), `form`, `is_active`. Sort: `name`, `created_at`, `selling_price_kobo` |
 | GET | `/products/{id}` | everyone | One product, archived or not |
 | GET | `/products/barcode/{code}` | everyone | Find a product by barcode, archived included |
+| GET | `/products/{id}/batches` | everyone | A product's batches, soonest expiry first, paged. Filter: `in_stock` (default `true`). Cost prices for owners and managers only |
 | POST | `/products` | owner, manager | Add a product |
 | PATCH | `/products/{id}` | owner, manager | Change any field; `is_active: false` archives, `true` restores |
 | GET | `/suppliers` | everyone | The pharmacy's suppliers, paged. Filters: `q` (name), `is_active`. Sort: `name`, `created_at` |
@@ -132,6 +139,7 @@ token into **Authorize**.
 | POST | `/stock/receipts` | owner, manager | Receive a delivery: 1 to 200 lines, each becoming a batch |
 | GET | `/stock/receipts` | owner, manager | The pharmacy's receipts, newest first, paged. Filters: `supplier_id`, `received_from`, `received_to`. Sort: `received_at` |
 | GET | `/stock/receipts/{id}` | owner, manager | One receipt with its lines and costs |
+| GET | `/stock/movements` | owner, manager | The stock ledger, newest first, paged. Filters: `product_id`, `batch_id`, `movement_type`, `from_date`, `to_date`. Sort: `created_at` |
 
 A user, product or supplier from another pharmacy is always a 404, never a
 403. No endpoint accepts a `pharmacy_id`. Users, products and suppliers are
@@ -146,8 +154,8 @@ request.
 | Role | Can do |
 | --- | --- |
 | `owner` | Everything, including managing the pharmacy's users (`/users`) |
-| `manager` | Their own account, adding and changing products and suppliers, and receiving stock (including seeing cost prices) |
-| `staff` | Their own account, and listing, reading and looking up products and suppliers. No access to receipts or cost prices |
+| `manager` | Their own account, adding and changing products and suppliers, receiving stock, and seeing cost prices and the stock ledger |
+| `staff` | Their own account, and listing, reading and looking up products and suppliers, with quantities and batches. No access to cost prices, receipts or the ledger |
 
 A pharmacy always keeps at least one active owner: the last one can't be
 demoted or deactivated (409). Users are never deleted, only deactivated, and a
@@ -216,8 +224,52 @@ product:
   as one that doesn't exist.
 
 **Who sees cost prices.** Only owners and managers. Receipts show what the
-pharmacy paid, so staff get a 403 on every receipt route, and the product
-routes staff can use only ever show the selling price.
+pharmacy paid, so staff get a 403 on every receipt route. A product's batches
+are open to everyone, but `unit_cost_kobo` is left out of the response for
+staff. Everything else staff can see only has the selling price.
+
+## Viewing stock
+
+**How much is there?** Every product response has `quantity_on_hand`: the units
+in stock now, across all its batches. It counts everything on the shelf,
+including stock that has expired but hasn't been written off.
+
+**Which batches?** `GET /api/v1/products/{id}/batches` lists them:
+
+```json
+{
+  "items": [
+    {"id": "…", "batch_number": "PA2503", "expiry_date": "2027-03-31", "days_until_expiry": 105,
+     "quantity_left": 12, "received_at": "2026-11-14T09:30:00Z", "receipt_id": "…", "unit_cost_kobo": 34000},
+    {"id": "…", "batch_number": "PA2611", "expiry_date": "2028-11-30", "days_until_expiry": 715,
+     "quantity_left": 50, "received_at": "2026-12-16T10:15:00Z", "receipt_id": "…", "unit_cost_kobo": 35000}
+  ],
+  "total": 2,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+- **`days_until_expiry`** counts from today in `PHARMACY_TIMEZONE`: 0 on the
+  expiry date itself, negative after it, and null if the batch doesn't expire.
+- **`in_stock`** is `true` by default, which hides empty batches. Send
+  `in_stock=false` to see every batch ever received.
+- **`unit_cost_kobo`** is only there for owners and managers.
+
+### The FEFO order
+
+FEFO means first expired, first out: use up the batch that expires soonest, so
+less stock expires on the shelf. Batches are always listed in that order:
+
+1. The soonest expiry date first.
+2. Batches that don't expire come last.
+3. With the same expiry date, the one received first.
+4. If those are equal too, by id, so the order never changes between requests.
+
+For counter staff, the first batch on the list that hasn't expired is the one
+to take from. Milestone 3 will sell from batches in this same order. A batch
+that has expired but still has stock is at the top with a negative
+`days_until_expiry`: it needs taking off the shelf, not selling.
 
 ### The stock ledger
 
@@ -237,6 +289,16 @@ receipt, a batch or a movement, even if a bug or a person with database access
 tries with an ordinary UPDATE or DELETE. A mistake is fixed by adding a new
 movement, so the history always shows what happened, when, and who recorded
 it, and the stock figure can always be explained row by row.
+
+**Reading it.** `GET /api/v1/stock/movements` shows the ledger to owners and
+managers (staff get a 403), newest first, or oldest first with
+`sort=created_at`. Each row has the product, batch, quantity, type, reason,
+receipt, and who recorded it. Filter by `product_id`, `batch_id`,
+`movement_type`, and `from_date` and `to_date`. Both dates are whole days in
+`PHARMACY_TIMEZONE`, and `to_date` is included. For example, everything that
+happened to one product in December:
+
+`GET /api/v1/stock/movements?product_id=…&from_date=2026-12-01&to_date=2026-12-31`
 
 ## Errors
 
@@ -306,7 +368,7 @@ a gitleaks secret scan on every pull request and every push to `main`.
 | Milestone | What it adds |
 | --- | --- |
 | 1. Foundation (done) | Accounts, roles, users, the product catalogue and barcodes |
-| 2. Stock in (in progress) | Suppliers and selling units (done); receiving stock in batches with batch numbers, expiry dates and costs (done); showing stock levels (next) |
+| 2. Stock in (done) | Suppliers and selling units, receiving stock in batches with batch numbers, expiry dates and costs, stock levels, batches by expiry and the stock ledger |
 | 3. Stock out with FEFO | Selling and dispensing, always taking from the batch that expires first |
 | 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock, and stock counts |
 | 5. Reports and hardening | Stock value, sales and reorder reports, rate limiting and audit logs |

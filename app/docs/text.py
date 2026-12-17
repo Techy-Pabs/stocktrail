@@ -3,8 +3,8 @@
 API_DESCRIPTION = """
 **Stocktrail** is an inventory API for Nigerian community pharmacies.
 
-It keeps each pharmacy's product catalogue, and (from the next milestones) its
-stock in batches with expiry dates, so the batch that expires first is sold
+It keeps each pharmacy's product catalogue and its stock in batches with expiry
+dates, listed soonest expiry first, so the batch that expires first can be used
 first. It is built for pharmacy owners, managers and counter staff, and for
 the apps and point-of-sale systems they use.
 
@@ -14,6 +14,8 @@ the apps and point-of-sale systems they use.
 2. `POST /api/v1/auth/login` returns a token. Click **Authorize** above and paste it in.
 3. Add products with `POST /api/v1/products`, and find them by scanning a barcode
    with `GET /api/v1/products/barcode/{code}`.
+4. Receive a delivery with `POST /api/v1/stock/receipts`, then see what is in stock
+   with `GET /api/v1/products` and `GET /api/v1/products/{product_id}/batches`.
 
 **Conventions**
 
@@ -41,10 +43,12 @@ TAGS = [
     },
     {
         "name": "products",
-        "description": "The pharmacy's product catalogue. Everyone can list, read and look up "
-        "products by barcode; **owners and managers** can add and change them. Products are "
-        "archived (`is_active: false`), never deleted. Barcodes are EAN-13, UPC-A or EAN-8 with a "
-        "valid check digit; a UPC-A is stored as the EAN-13 it equals (a leading 0 added).",
+        "description": "The pharmacy's product catalogue, with the quantity on hand and the batches of "
+        "each product. Everyone can list, read and look up products by barcode and see their "
+        "batches; **owners and managers** can add and change products, and also see what each "
+        "batch cost. Products are archived (`is_active: false`), never deleted. Barcodes are "
+        "EAN-13, UPC-A or EAN-8 with a valid check digit; a UPC-A is stored as the EAN-13 it "
+        "equals (a leading 0 added).",
     },
     {
         "name": "suppliers",
@@ -54,9 +58,10 @@ TAGS = [
     },
     {
         "name": "stock",
-        "description": "Receiving deliveries. **Owners and managers only**, because receipts show "
-        "cost prices. Each receipt line becomes a batch with its own batch number, expiry date and "
-        "unit cost, and its quantity goes into the stock ledger. The ledger can only be added to: "
+        "description": "Receiving deliveries, and the ledger of every change in stock. **Owners and "
+        "managers only**: receipts show cost prices, and the ledger shows who recorded what. Each "
+        "receipt line becomes a batch with its own batch number, expiry date and unit cost, and "
+        "its quantity goes into the stock ledger. The ledger can only be added to: "
         "nothing in it is ever changed or deleted, so a mistake is corrected by a new movement.",
     },
     {

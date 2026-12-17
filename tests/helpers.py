@@ -1,5 +1,9 @@
 """Small helpers shared by the tests."""
 
+from contextlib import contextmanager
+
+from sqlalchemy import event
+
 from app.core.security import create_access_token
 
 UNAUTHORIZED_MESSAGE = "Could not validate credentials"
@@ -33,3 +37,20 @@ def bearer(token: str) -> dict[str, str]:
 def headers_for(user) -> dict[str, str]:
     """A valid Bearer header for this user, as if they had just logged in."""
     return bearer(create_access_token(user.id, user.token_version))
+
+
+@contextmanager
+def statements_about(engine, table: str = ""):
+    """Collects the SQL statements that run inside the with block: all of them,
+    or only those that mention a table."""
+    seen: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if f" {table}" in statement:
+            seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)

@@ -76,8 +76,10 @@ class UpdateProductRequest(StrictRequest):
         return {name: getattr(self, name) for name in self.model_fields_set}
 
 
-class ProductResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [examples.PRODUCT]})
+class ProductFields(BaseModel):
+    """What is stored on the product itself."""
+
+    model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     name: str
@@ -91,3 +93,11 @@ class ProductResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class ProductResponse(ProductFields):
+    """A product and its stock, which isn't stored on it: it is added up from the ledger."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [examples.PRODUCT]})
+
+    quantity_on_hand: int = Field(description="Units in stock now, across all batches (expired ones included)")

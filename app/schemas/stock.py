@@ -1,4 +1,5 @@
-"""Request and response bodies for receiving stock (/api/v1/stock/receipts)."""
+"""Request and response bodies for stock: receipts and the ledger
+(/api/v1/stock), and a product's batches (/api/v1/products/{id}/batches)."""
 
 import uuid
 from datetime import date, datetime
@@ -7,6 +8,7 @@ from typing import Annotated
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from app.docs import examples
+from app.models import MovementType
 from app.models.product import MAX_INTEGER
 from app.schemas.common import StrictRequest
 
@@ -97,3 +99,46 @@ class ReceiptSummary(BaseModel):
     received_by: UserRef
     line_count: int
     total_cost_kobo: int
+
+
+class BatchResponse(BaseModel):
+    """A batch as staff see it: no cost."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [examples.BATCH_FOR_STAFF]})
+
+    id: uuid.UUID
+    batch_number: str
+    expiry_date: date | None
+    days_until_expiry: int | None = Field(
+        description="Days from today (Lagos time) to the expiry date: 0 on the day itself, negative once "
+        "it has passed, null when the batch doesn't expire"
+    )
+    quantity_left: int
+    received_at: datetime
+    receipt_id: uuid.UUID
+
+
+class BatchWithCostResponse(BatchResponse):
+    """A batch as owners and managers see it, with what the pharmacy paid."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [examples.BATCH]})
+
+    unit_cost_kobo: int = Field(description="Cost of one unit. Owners and managers only: staff never get this field")
+
+
+class MovementResponse(BaseModel):
+    """One row of the stock ledger."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [examples.MOVEMENT]})
+
+    id: uuid.UUID
+    product_id: uuid.UUID
+    product_name: str
+    batch_id: uuid.UUID
+    batch_number: str
+    movement_type: MovementType
+    quantity: int = Field(description="Positive added stock, negative took it away")
+    reason: str | None
+    receipt_id: uuid.UUID | None = Field(description="The receipt it arrived on, for received stock")
+    created_by: UserRef
+    created_at: datetime

@@ -217,19 +217,24 @@ def make_receipt(db):
 @pytest.fixture
 def add_movement(engine):
     """add_movement(batch_id, product_id, pharmacy_id, user_id, movement_type, quantity) -> saves one
-    ledger row with raw SQL (no API for sales or adjustments yet)."""
+    ledger row with raw SQL (no API for sales or adjustments yet). reason and
+    created_at (default: now) are optional."""
 
-    def _add_movement(batch_id, product_id, pharmacy_id, user_id, movement_type, quantity):
+    def _add_movement(
+        batch_id, product_id, pharmacy_id, user_id, movement_type, quantity, reason=None, created_at=None
+    ):
         with engine.begin() as conn:
             conn.execute(
                 text(
                     "INSERT INTO stock_movements "
-                    "(pharmacy_id, product_id, batch_id, movement_type, quantity, created_by) "
-                    "VALUES (:pharmacy, :product, :batch, :type, :quantity, :user)"
+                    "(pharmacy_id, product_id, batch_id, movement_type, quantity, created_by, reason, created_at) "
+                    "VALUES (:pharmacy, :product, :batch, :type, :quantity, :user, :reason, "
+                    "COALESCE(CAST(:created_at AS timestamptz), now()))"
                 ),
                 {
                     "pharmacy": pharmacy_id, "product": product_id, "batch": batch_id,
                     "type": movement_type, "quantity": quantity, "user": user_id,
+                    "reason": reason, "created_at": created_at,
                 },
             )  # fmt: skip
 
