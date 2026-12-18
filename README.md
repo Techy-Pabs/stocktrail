@@ -14,7 +14,38 @@ Every pharmacy is a tenant. Every user belongs to exactly one pharmacy, and
 the API always takes the pharmacy from the logged in user, never from the
 request, so a pharmacy only ever sees its own data.
 
-## Features so far (Milestones 1 and 2, and the start of 3)
+## Live demo
+
+- **The API and its Swagger docs:** [LIVE-URL/docs](LIVE-URL/docs). Click
+  **Authorize**, log in with one of the accounts below, and try any endpoint.
+- **Health check:** [LIVE-URL/api/v1/health](LIVE-URL/api/v1/health)
+
+The demo pharmacy is **Demo Community Pharmacy**, which is fictional, like
+its staff, customers and suppliers. Log in as any of its three users to see
+what each role can do:
+
+| Role | Email | Password |
+| --- | --- | --- |
+| Owner | `owner@demo.stocktrail.example` | `DEMO-PASSWORD` |
+| Manager | `manager@demo.stocktrail.example` | `DEMO-PASSWORD` |
+| Staff | `staff@demo.stocktrail.example` | `DEMO-PASSWORD` |
+
+Things to know:
+
+- **The demo data is shared by every visitor, and it accumulates.** Sales,
+  deliveries and returns you make stay there for the next visitor, because
+  the stock ledger can't be edited or deleted. Please don't enter real
+  personal details.
+- **The demo accounts can't be locked.** Their passwords can't be changed or
+  reset, and their roles and active status can't be changed (403
+  `demo_account`), so one visitor can't lock everyone else out. Everything
+  else works as normal, including adding users of your own.
+- It runs on free hosting that sleeps after 15 minutes without traffic, so
+  the first request can take about a minute.
+
+Setting up a deployment like this one: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Features so far (Milestones 1 and 2, and the start of 3 and 6)
 
 - **Pharmacies and accounts.** Registering creates a pharmacy and its owner in
   one step. Log in with email and password to get a token (JWT).
@@ -56,6 +87,11 @@ request, so a pharmacy only ever sees its own data.
   from ever pointing at another pharmacy's product, supplier or user.
 - **Conventions.** One error format and one paging format for every endpoint,
   and Swagger docs with examples on every endpoint.
+- **Ready for production.** In production the API refuses to start with a
+  placeholder login secret or an unencrypted database connection, logs JSON
+  lines that never contain passwords, tokens or idempotency keys, and runs
+  its migrations before serving. A repeatable command adds the demo pharmacy.
+  See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Quick start
 
@@ -546,7 +582,7 @@ Every error, from every endpoint, has the same shape:
 | --- | --- |
 | 400 | `bad_request` (including a missing or invalid `Idempotency-Key`) |
 | 401 | `not_authenticated` |
-| 403 | `forbidden` |
+| 403 | `forbidden`, or `demo_account` for a change to a shared demo account (see [Live demo](#live-demo)) |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` |
 | 409 | `conflict`, or `insufficient_stock` for a sale that can't be filled |
@@ -586,7 +622,14 @@ docker compose run --rm --build tests ruff format --check . # formatting
 ```
 
 The tests use a separate `stocktrail_test` database, built by running the real
-migrations. CI runs lint, the migrations, the tests, a commit message check and
+migrations.
+
+To fill your local database with the demo pharmacy (it only adds what's
+missing, so it's safe to run again):
+
+```sh
+DEMO_PASSWORD='choose-a-password' docker compose run --rm -e DEMO_PASSWORD api python -m app.scripts.seed_demo
+``` CI runs lint, the migrations, the tests, a commit message check and
 a gitleaks secret scan on every pull request and every push to `main`.
 
 ## Roadmap
@@ -598,4 +641,4 @@ a gitleaks secret scan on every pull request and every push to `main`.
 | 3. Stock out with FEFO (in progress) | Customers and selling, always taking from the batch that expires first, safe retries and returns (done); dispensing to come |
 | 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock (including damaged returns), and stock counts |
 | 5. Reports and hardening | Stock value, sales and reorder reports, rate limiting and audit logs |
-| 6. Demo and launch | A demo pharmacy, deployment and launch |
+| 6. Demo and launch (in progress) | A demo pharmacy, production settings and deployment files (done); the launch itself to come |

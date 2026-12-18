@@ -42,6 +42,24 @@ NOT_FOUND = {
     404: examples.response("No such user in your pharmacy", examples.error("not_found", USER_NOT_FOUND), ErrorResponse)
 }
 
+
+def demo_refusal(message: str) -> dict:
+    """The 403s of a route that refuses changes to shared demo accounts."""
+    return {
+        403: examples.responses(
+            "Not an owner, or a shared demo account",
+            {
+                "forbidden": (
+                    "Only owners can manage users",
+                    examples.error("forbidden", "You don't have permission to do this"),
+                ),
+                "demo_account": ("A shared demo account", examples.error("demo_account", message)),
+            },
+            ErrorResponse,
+        )
+    }
+
+
 UserSort = sort_param(
     {"full_name": User.full_name, "email": User.email, "created_at": User.created_at},
     default="full_name",
@@ -118,6 +136,7 @@ def get_user(user: PharmacyUser):
     response_model=UserResponse,
     responses={200: examples.response("The updated user", examples.STAFF | {"role": "manager"})}
     | NOT_FOUND
+    | demo_refusal(service.DEMO_ACCESS_MESSAGE)
     | {
         409: examples.response(
             "Would remove the last active owner", examples.error("conflict", service.LAST_OWNER_MESSAGE), ErrorResponse
@@ -125,7 +144,9 @@ def get_user(user: PharmacyUser):
     },
 )
 def update_user(body: UpdateUserRequest, user: PharmacyUser, db: DbSession):
-    """Change a user's full name, role or active flag. Deactivate instead of deleting."""
+    """Change a user's full name, role or active flag. Deactivate instead of deleting.
+    A shared demo account's role and active status can't be changed (403)."""
+    service.refuse_demo_access_change(user, role=body.role, is_active=body.is_active)
     try:
         return service.update_user(db, user, full_name=body.full_name, role=body.role, is_active=body.is_active)
     except service.LastActiveOwner:
@@ -139,6 +160,7 @@ OWN_PASSWORD_MESSAGE = "Use PATCH /api/v1/me/password to change your own passwor
     "/{user_id}/reset-password",
     status_code=status.HTTP_204_NO_CONTENT,
     responses=NOT_FOUND
+    | demo_refusal(service.DEMO_PASSWORD_MESSAGE)
     | {
         400: examples.response(
             "You can't reset your own password here", examples.error("bad_request", OWN_PASSWORD_MESSAGE), ErrorResponse
@@ -150,7 +172,9 @@ def reset_password(body: ResetPasswordRequest, user: PharmacyUser, owner: OwnerU
 
     Not for your own account: that needs your current password, through
     PATCH /me/password, so a stolen token alone can't take the account over.
+    A shared demo account's password can't be reset (403).
     """
+    service.refuse_demo_password_change(user)
     if user.id == owner.id:
         raise BadRequest(OWN_PASSWORD_MESSAGE)
     service.set_password(db, user, body.new_password)

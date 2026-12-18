@@ -91,7 +91,20 @@ def idempotency_key(request: Request) -> KeyedRequest:
         raise BadRequest(MISSING_MESSAGE)
     if not KEY_PATTERN.fullmatch(key):
         raise BadRequest(INVALID_MESSAGE)
-    return KeyedRequest(key=key, endpoint=f"{request.method} {request.scope['route'].path}")
+    return KeyedRequest(key=key, endpoint=f"{request.method} {route_template(request)}")
+
+
+def route_template(request: Request) -> str:
+    """The full route template, e.g. "/api/v1/sales/{sale_id}/returns".
+
+    FastAPI keeps included routers nested, so the matched route only knows
+    its own router's part ("/sales/{sale_id}/returns"). The prefixes it sits
+    under are the start of the real path: everything before the route's own
+    segments. (Path parameters never contain "/", so the segments line up.)
+    """
+    template = request.scope["route"].path_format
+    segments = request.scope["path"].rstrip("/").split("/")
+    return "/".join(segments[: len(segments) - template.count("/")]) + template
 
 
 IdempotencyKey = Annotated[KeyedRequest, Depends(idempotency_key)]
