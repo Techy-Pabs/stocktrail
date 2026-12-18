@@ -55,7 +55,10 @@ def upgrade() -> None:
         sa.Column("request_hash", sa.String(length=64), nullable=False),
         # NULL only inside the request's own transaction, before it is filled in
         sa.Column("response_status", sa.Integer(), nullable=True),
-        sa.Column("response_body", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+        # JSON, not JSONB: JSON keeps the exact text it was given (key order and
+        # spacing included), so a replay sends back the very bytes the first
+        # response sent. JSONB would reorder the keys.
+        sa.Column("response_body", postgresql.JSON(astext_type=sa.Text()), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_idempotency_keys")),
         sa.CheckConstraint("length(key) >= 1", name=op.f("ck_idempotency_keys_key_not_empty")),
@@ -114,16 +117,24 @@ def upgrade() -> None:
         ),
         # Lets return_lines reference (return_id, pharmacy_id)
         sa.UniqueConstraint("id", "pharmacy_id", name="uq_sale_returns_id_pharmacy_id"),
+        # Lets return_lines reference (return_id, sale_id): see return_lines below
+        sa.UniqueConstraint("id", "sale_id", name="uq_sale_returns_id_sale_id"),
     )
     # A pharmacy's returns by date (the list's default order and date filter)
     op.create_index("ix_sale_returns_pharmacy_id_returned_at", "sale_returns", ["pharmacy_id", "returned_at"])
 
     # --- return_lines -----------------------------------------------------------------------
+    # Lets return_lines reference (sale_line_id, sale_id): see below. (id is
+    # already unique on its own, so this never refuses an existing row.)
+    op.create_unique_constraint("uq_sale_lines_id_sale_id", "sale_lines", ["id", "sale_id"])
     op.create_table(
         "return_lines",
         sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
         sa.Column("pharmacy_id", sa.Uuid(), nullable=False),
         sa.Column("return_id", sa.Uuid(), nullable=False),
+        # The sale being returned: always both the return's sale and the sale
+        # line's sale (the two keys below make sure)
+        sa.Column("sale_id", sa.Uuid(), nullable=False),
         # The line's position in its return, from 1 (keeps the lines in the order sent)
         sa.Column("line_number", sa.Integer(), nullable=False),
         sa.Column("sale_line_id", sa.Uuid(), nullable=False),
@@ -149,6 +160,21 @@ def upgrade() -> None:
             ["sale_line_id", "product_id", "pharmacy_id"],
             ["sale_lines.id", "sale_lines.product_id", "sale_lines.pharmacy_id"],
             name=op.f("fk_return_lines_sale_line_id_sale_lines"),
+        ),
+        # GUARANTEES, with the next key: the sale line belongs to the sale
+        # being returned. This key ties the line's sale_id to its return's
+        # sale, and the next ties it to its sale line's sale, so a return
+        # line can't bring back a line of a different sale. (Named in full:
+        # the naming convention would give these the same names as the keys above.)
+        sa.ForeignKeyConstraint(
+            ["return_id", "sale_id"],
+            ["sale_returns.id", "sale_returns.sale_id"],
+            name=op.f("fk_return_lines_return_id_sale_id_sale_returns"),
+        ),
+        sa.ForeignKeyConstraint(
+            ["sale_line_id", "sale_id"],
+            ["sale_lines.id", "sale_lines.sale_id"],
+            name=op.f("fk_return_lines_sale_line_id_sale_id_sale_lines"),
         ),
         # Each line number once per return. Its index also finds a return's
         # lines, so return_id needs no index of its own.
@@ -209,22 +235,35 @@ def upgrade() -> None:
     )
 
 
+def refusal(table: str) -> str:
+    # Doubled quotes: this goes inside an SQL string
+    return (
+        f"Can''t undo this migration: the {table} table has rows, and they are permanent records. "
+        f"It can only be undone on a database where {table} is empty."
+    )
+
+
+def refuse_if_rows(*tables: str) -> None:
+    """Stop the downgrade, with a clear error, if any of these tables has a
+    row. Checked in the order given: list a table before the one it points at,
+    so the error names the most specific table."""
+    checks = "".join(
+        f"""
+            IF EXISTS (SELECT 1 FROM {table}) THEN
+                RAISE EXCEPTION '{refusal(table)}';
+            END IF;"""
+        for table in tables
+    )
+    op.execute(f"DO $$\nBEGIN{checks}\nEND\n$$")
+
+
 def downgrade() -> None:
     # Refuses once any return has been recorded. Nothing else would stop it:
-    # dropping tables and columns doesn't fire the row triggers, so returns
-    # and the link from each returned movement would silently be lost.
-    # Undoing this migration is for a database without returns.
-    op.execute(
-        """
-        DO $$
-        BEGIN
-            IF EXISTS (SELECT 1 FROM sale_returns) THEN
-                RAISE EXCEPTION 'Returns have been recorded, so this migration can''t be undone';
-            END IF;
-        END
-        $$
-        """
-    )
+    # dropping tables doesn't fire the row triggers, so the returns, and the
+    # link from each returned movement to its return line, would silently be
+    # lost. Undoing this migration is for a database without returns.
+    # (idempotency_keys only holds replies to replay, not history.)
+    refuse_if_rows("return_lines", "sale_returns")
     op.execute("DROP TRIGGER return_lines_immutable ON return_lines")
     op.execute("DROP TRIGGER sale_returns_immutable ON sale_returns")
     op.drop_index("ix_stock_movements_return_line_id", table_name="stock_movements")
@@ -233,6 +272,7 @@ def downgrade() -> None:
     op.drop_column("stock_movements", "return_line_id")
     op.drop_index("ix_return_lines_sale_line_id", table_name="return_lines")
     op.drop_table("return_lines")
+    op.drop_constraint("uq_sale_lines_id_sale_id", "sale_lines", type_="unique")
     op.drop_index("ix_sale_returns_pharmacy_id_returned_at", table_name="sale_returns")
     op.drop_table("sale_returns")
     op.drop_table("idempotency_keys")

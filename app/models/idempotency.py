@@ -17,7 +17,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSON
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -54,5 +54,8 @@ class IdempotencyKey(Base):
     # SHA-256 (hex) of the canonical JSON of the body and path parameters
     request_hash: Mapped[str] = mapped_column(String(64))
     response_status: Mapped[int | None] = mapped_column(Integer)
-    response_body: Mapped[Any | None] = mapped_column(JSONB)
+    # JSON, not JSONB, so the exact text is kept (key order and spacing).
+    # app/core/idempotency.py always writes and reads it as text, so a replay
+    # sends back exactly the bytes the first response sent.
+    response_body: Mapped[Any | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

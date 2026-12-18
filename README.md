@@ -453,8 +453,10 @@ A refund retried the same way is just as safe: the customer is refunded once.
 
 **The rules.**
 
-- **Same key, same request:** the stored response is replayed exactly, with
-  `Idempotent-Replayed: true`. The first response doesn't have that header.
+- **Same key, same request:** the stored response is replayed byte for byte,
+  with `Idempotent-Replayed: true`. The first response doesn't have that
+  header. (Its exact text is kept in a `JSON` column, which, unlike `JSONB`,
+  doesn't reorder keys.)
 - **Same key, different request** (another body, another sale in the path, or
   the other endpoint): a 422 with the code `idempotency_key_reused`. Nothing
   is done. Use a new key for a new request.

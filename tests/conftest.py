@@ -260,8 +260,9 @@ def add_movement(engine):
                 )
                 return_line_id = conn.scalar(
                     text(
-                        "INSERT INTO return_lines (pharmacy_id, return_id, line_number, sale_line_id, product_id, "
-                        "quantity, refund_kobo) VALUES (:pharmacy, :return, 1, :sale_line, :product, :quantity, 0) "
+                        "INSERT INTO return_lines (pharmacy_id, return_id, sale_id, line_number, sale_line_id, "
+                        "product_id, quantity, refund_kobo) "
+                        "VALUES (:pharmacy, :return, :sale, 1, :sale_line, :product, :quantity, 0) "
                         "RETURNING id"
                     ),
                     ids,

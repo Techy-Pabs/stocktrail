@@ -12,11 +12,13 @@ How it works, all in the request's ONE transaction (run_once):
 1. Insert the key's row first: INSERT ... ON CONFLICT DO NOTHING. If another
    request from the same user with the same key is still running, this waits
    on the unique index until that request commits or rolls back.
-2. If the row went in, do the work, store the response on the row and
-   commit: the work and its stored response are saved together or not at all.
+2. If the row went in, do the work, render the response, store its exact
+   text on the row and commit: the work and its stored response are saved
+   together or not at all.
 3. If the row was already there (the conflict), roll back and read the stored
-   row. Same endpoint and same request: replay its response. Anything else:
-   422 idempotency_key_reused.
+   row. Same endpoint and same request: send the stored text back, byte for
+   byte the same as the first response. Anything else: 422
+   idempotency_key_reused.
 
 Errors are never stored. A request that fails rolls back, its key row with
 it, so a retry with the same key runs fresh (e.g. a sale refused for lack of
@@ -36,10 +38,10 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 
 from fastapi import Depends, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Text, cast, literal, select, update
+from sqlalchemy.dialects.postgresql import JSON, insert
 from sqlalchemy.orm import Session
 
 from app.core.errors import ApiError, BadRequest
@@ -136,7 +138,7 @@ def run_once(
     response_model: type[BaseModel],
     path: dict[str, Any] | None = None,
     status_code: int = status.HTTP_201_CREATED,
-) -> JSONResponse:
+) -> Response:
     """Run work() at most once per key: see the module docstring.
 
     work() must not commit: this commits once, after storing the response
@@ -163,22 +165,30 @@ def run_once(
             db.rollback()
             return _replay(db, user, request, fingerprint)
 
-        content = response_model.model_validate(work()).model_dump(mode="json")
-        db.execute(
-            update(KeyRow).where(KeyRow.id == claimed).values(response_status=status_code, response_body=content)
-        )
+        response = JSONResponse(response_model.model_validate(work()).model_dump(mode="json"), status_code=status_code)
+        # The exact text sent, stored as it is: the JSON column keeps it
+        # unchanged, where a parsed value would come back re-encoded
+        sent = cast(literal(response.body.decode(), Text), JSON)
+        db.execute(update(KeyRow).where(KeyRow.id == claimed).values(response_status=status_code, response_body=sent))
         db.commit()
     except Exception:
         # The key row goes too, so a retry runs fresh
         db.rollback()
         raise
-    return JSONResponse(content, status_code=status_code)
+    return response
 
 
-def _replay(db: Session, user: User, request: KeyedRequest, fingerprint: str) -> JSONResponse:
-    stored = db.scalar(select(KeyRow).where(KeyRow.user_id == user.id, KeyRow.key == request.key))
-    if stored.endpoint != request.endpoint or stored.request_hash != fingerprint:
+def _replay(db: Session, user: User, request: KeyedRequest, fingerprint: str) -> Response:
+    # The body read back as text: json::text is exactly the text stored
+    endpoint, request_hash, status_code, body = db.execute(
+        select(KeyRow.endpoint, KeyRow.request_hash, KeyRow.response_status, cast(KeyRow.response_body, Text)).where(
+            KeyRow.user_id == user.id, KeyRow.key == request.key
+        )
+    ).one()
+    if endpoint != request.endpoint or request_hash != fingerprint:
         raise IdempotencyKeyReused(
             REUSED_MESSAGE, details=[{"location": "header", "field": HEADER, "message": REUSED_MESSAGE}]
         )
-    return JSONResponse(stored.response_body, status_code=stored.response_status, headers={REPLAYED_HEADER: "true"})
+    return Response(
+        body.encode(), status_code=status_code, media_type="application/json", headers={REPLAYED_HEADER: "true"}
+    )

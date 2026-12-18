@@ -226,8 +226,34 @@ def upgrade() -> None:
     )
 
 
+def refusal(table: str) -> str:
+    # Doubled quotes: this goes inside an SQL string
+    return (
+        f"Can''t undo this migration: the {table} table has rows, and they are permanent records. "
+        f"It can only be undone on a database where {table} is empty."
+    )
+
+
+def refuse_if_rows(*tables: str) -> None:
+    """Stop the downgrade, with a clear error, if any of these tables has a
+    row. Checked in the order given: list a table before the one it points at,
+    so the error names the most specific table."""
+    checks = "".join(
+        f"""
+            IF EXISTS (SELECT 1 FROM {table}) THEN
+                RAISE EXCEPTION '{refusal(table)}';
+            END IF;"""
+        for table in tables
+    )
+    op.execute(f"DO $$\nBEGIN{checks}\nEND\n$$")
+
+
 def downgrade() -> None:
-    # DROP TABLE doesn't fire row triggers either, so the tables can be dropped
+    # Refuses if the ledger, a batch or a receipt has ever been recorded:
+    # DROP TABLE doesn't fire the row triggers, so without this the whole
+    # stock history would silently be lost. Undoing this migration is for a
+    # database that has never received stock.
+    refuse_if_rows("stock_movements", "batches", "stock_receipts")
     op.execute("DROP TRIGGER batches_immutable ON batches")
     op.execute("DROP TRIGGER stock_movements_append_only ON stock_movements")
     op.execute("DROP FUNCTION refuse_change()")

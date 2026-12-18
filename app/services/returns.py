@@ -168,6 +168,7 @@ def create_return(db: Session, user: User, sale_id: uuid.UUID, body: CreateRetur
             id=uuid.uuid4(),
             pharmacy_id=user.pharmacy_id,
             return_id=sale_return.id,
+            sale_id=sale.id,
             line_number=line_number,
             sale_line_id=sale_line.id,
             product_id=sale_line.product_id,

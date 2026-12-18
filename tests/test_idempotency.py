@@ -6,7 +6,7 @@ import json
 import uuid
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import Text, cast, func, select, text
 
 from app.db.session import SessionLocal
 from app.main import app
@@ -82,7 +82,9 @@ def test_a_retry_replays_the_first_sale(client, db, staff, paracetamol):
 
     assert retry.status_code == 201
     assert retry.headers["Idempotent-Replayed"] == "true"
-    assert retry.json() == first.json()
+    # Byte for byte the same response
+    assert retry.content == first.content
+    assert retry.headers["Content-Type"] == first.headers["Content-Type"] == "application/json"
     # Sold once
     assert count(db, Sale) == 1
     assert on_hand(client, staff, paracetamol) == 8
@@ -94,7 +96,10 @@ def test_the_stored_response_is_the_one_sent(client, db, staff, paracetamol):
     row = db.scalar(select(IdempotencyKey))
     assert (row.user_id, row.pharmacy_id, row.key) == (staff.id, staff.pharmacy_id, "key-1")
     assert row.endpoint == "POST /api/v1/sales"
-    assert (row.response_status, row.response_body) == (201, response.json())
+    assert row.response_status == 201
+    # The exact text that was sent, not a re-encoded copy
+    stored = db.scalar(select(cast(IdempotencyKey.response_body, Text)))
+    assert stored.encode() == response.content
 
 
 def test_the_same_request_written_differently_is_still_a_retry(client, staff, paracetamol):
@@ -111,7 +116,7 @@ def test_the_same_request_written_differently_is_still_a_retry(client, staff, pa
     )
 
     assert retry.headers["Idempotent-Replayed"] == "true"
-    assert retry.json() == first.json()
+    assert retry.content == first.content
 
 
 @pytest.mark.parametrize(
@@ -156,7 +161,7 @@ def test_a_retried_return_refunds_once(client, db, owner, paracetamol):
     retry = give_back(client, owner, "return-1", sale, quantity=2)
 
     assert retry.status_code == 201 and retry.headers["Idempotent-Replayed"] == "true"
-    assert retry.json() == first.json()
+    assert retry.content == first.content
     assert count(db, SaleReturn) == 1
     line = client.get(f"/api/v1/sales/{sale['id']}", headers=headers_for(owner)).json()["lines"][0]
     assert line["quantity_returned"] == 2
@@ -274,7 +279,7 @@ def test_the_same_key_at_the_same_moment_sells_once(client, session_factory, db,
     responses = run_together(session_factory, hold, [lambda: sell(client, staff, "key-1", sale_body(paracetamol))] * 2)
 
     assert [r.status_code for r in responses] == [201, 201]
-    assert responses[0].json() == responses[1].json()
+    assert responses[0].content == responses[1].content
     assert sorted(r.headers.get("Idempotent-Replayed", "") for r in responses) == ["", "true"]
     assert count(db, Sale) == 1
     assert on_hand(client, staff, paracetamol) == 8

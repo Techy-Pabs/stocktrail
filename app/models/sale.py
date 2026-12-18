@@ -90,6 +90,9 @@ class SaleLine(Base):
         UniqueConstraint("id", "pharmacy_id", name="uq_sale_lines_id_pharmacy_id"),
         # For stock_movements to reference (sale_line_id, product_id, pharmacy_id)
         UniqueConstraint("id", "product_id", "pharmacy_id", name="uq_sale_lines_id_product_id_pharmacy_id"),
+        # For return_lines to reference (sale_line_id, sale_id): a return line
+        # can only bring back a line of the sale being returned
+        UniqueConstraint("id", "sale_id", name="uq_sale_lines_id_sale_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

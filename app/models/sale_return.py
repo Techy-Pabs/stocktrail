@@ -40,6 +40,8 @@ class SaleReturn(Base):
         ForeignKeyConstraint(["processed_by", "pharmacy_id"], ["users.id", "users.pharmacy_id"]),
         # For return_lines to reference (return_id, pharmacy_id)
         UniqueConstraint("id", "pharmacy_id", name="uq_sale_returns_id_pharmacy_id"),
+        # For return_lines to reference (return_id, sale_id)
+        UniqueConstraint("id", "sale_id", name="uq_sale_returns_id_sale_id"),
         # Listing a pharmacy's returns newest first, and by date range
         Index("ix_sale_returns_pharmacy_id_returned_at", "pharmacy_id", "returned_at"),
     )
@@ -70,6 +72,19 @@ class ReturnLine(Base):
             ["sale_line_id", "product_id", "pharmacy_id"],
             ["sale_lines.id", "sale_lines.product_id", "sale_lines.pharmacy_id"],
         ),
+        # With the next key: the sale line belongs to the sale being returned
+        # (the line's sale_id is both its return's sale and its sale line's sale).
+        # Named in full: the naming convention would repeat the names above.
+        ForeignKeyConstraint(
+            ["return_id", "sale_id"],
+            ["sale_returns.id", "sale_returns.sale_id"],
+            name="fk_return_lines_return_id_sale_id_sale_returns",
+        ),
+        ForeignKeyConstraint(
+            ["sale_line_id", "sale_id"],
+            ["sale_lines.id", "sale_lines.sale_id"],
+            name="fk_return_lines_sale_line_id_sale_id_sale_lines",
+        ),
         # A return's lines in order (also its index for finding a return's lines)
         UniqueConstraint("return_id", "line_number", name="uq_return_lines_return_id_line_number"),
         UniqueConstraint("id", "pharmacy_id", name="uq_return_lines_id_pharmacy_id"),
@@ -82,6 +97,8 @@ class ReturnLine(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     pharmacy_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     return_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The sale being returned: the return's sale, and the sale line's too
+    sale_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     line_number: Mapped[int] = mapped_column(Integer)
     sale_line_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     product_id: Mapped[uuid.UUID] = mapped_column(Uuid)

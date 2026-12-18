@@ -72,10 +72,11 @@ def insert_return_line(engine, pharmacy_id, user_id, sale_line_id, quantity=1):
     )
     return scalar(
         engine,
-        "INSERT INTO return_lines (pharmacy_id, return_id, line_number, sale_line_id, product_id, quantity, "
-        "refund_kobo) VALUES (:p, :ret, 1, :line, :product, :q, 0) RETURNING id",
+        "INSERT INTO return_lines (pharmacy_id, return_id, sale_id, line_number, sale_line_id, product_id, "
+        "quantity, refund_kobo) VALUES (:p, :ret, :sale, 1, :line, :product, :q, 0) RETURNING id",
         p=pharmacy_id,
         ret=return_id,
+        sale=sale_id,
         line=sale_line_id,
         product=product_id,
         q=quantity,

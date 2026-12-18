@@ -37,13 +37,18 @@ def insert_return(engine, pharmacy_id, sale_id, user_id, reason="Unopened", refu
     )
 
 
-def insert_return_line(engine, pharmacy_id, return_id, sale_line_id, product_id, line_number=1, quantity=1, refund=0):
+def insert_return_line(
+    engine, pharmacy_id, return_id, sale_line_id, product_id, line_number=1, quantity=1, refund=0, sale_id=None
+):
+    """sale_id defaults to the return's sale, as the API always sets it."""
     return scalar(
         engine,
-        "INSERT INTO return_lines (pharmacy_id, return_id, line_number, sale_line_id, product_id, quantity, "
-        "refund_kobo) VALUES (:p, :ret, :n, :line, :product, :q, :refund) RETURNING id",
+        "INSERT INTO return_lines (pharmacy_id, return_id, sale_id, line_number, sale_line_id, product_id, quantity, "
+        "refund_kobo) VALUES (:p, :ret, COALESCE(:sale, (SELECT sale_id FROM sale_returns WHERE id = :ret)), "
+        ":n, :line, :product, :q, :refund) RETURNING id",
         p=pharmacy_id,
         ret=return_id,
+        sale=sale_id,
         n=line_number,
         line=sale_line_id,
         product=product_id,
@@ -180,6 +185,36 @@ def test_refunds_go_past_the_integer_limit(engine, returns):
     assert scalar(engine, "SELECT refund_total_kobo FROM sale_returns WHERE id = :id", id=return_id) == big
 
 
+# --- A return line belongs to the sale being returned -------------------------------------------
+
+
+def test_a_return_line_cant_bring_back_a_line_of_another_sale(engine, returns):
+    """Same pharmacy, same product, a real sale line: only its sale is wrong.
+    The return line's sale_id is the return's sale (its first key checks
+    that), so the key to (sale_line_id, sale_id) finds no such sale line."""
+    w = returns
+    other_sale = insert_sale(engine, w["a"], w["user_a"])
+    other_line = insert_line(engine, w["a"], other_sale, w["product_a"])
+
+    with pytest.raises(IntegrityError, match="fk_return_lines_sale_line_id_sale_id_sale_lines"):
+        insert_return_line(engine, w["a"], w["return_a"], other_line, w["product_a"], line_number=2)
+
+
+def test_a_return_lines_sale_must_be_its_returns_sale(engine, returns):
+    # Naming the other sale to match the sale line instead: now the return disagrees
+    w = returns
+    other_sale = insert_sale(engine, w["a"], w["user_a"])
+    other_line = insert_line(engine, w["a"], other_sale, w["product_a"])
+
+    with pytest.raises(IntegrityError, match="fk_return_lines_return_id_sale_id_sale_returns"):
+        insert_return_line(engine, w["a"], w["return_a"], other_line, w["product_a"], line_number=2, sale_id=other_sale)
+
+
+def test_a_line_of_the_returned_sale_is_accepted(engine, returns):
+    w = returns
+    assert insert_return_line(engine, w["a"], w["return_a"], w["line_a2"], w["product_a2"], line_number=2)
+
+
 # --- Returns are immutable --------------------------------------------------------------------------
 
 
@@ -217,14 +252,14 @@ def insert_key(engine, pharmacy_id, user_id, key="k1", status=None, body=None, r
     return scalar(
         engine,
         "INSERT INTO idempotency_keys (pharmacy_id, user_id, key, endpoint, request_hash, response_status, "
-        "response_body) VALUES (:p, :u, :key, 'POST /api/v1/sales', :hash, :status, CAST(:body AS jsonb)) "
+        "response_body) VALUES (:p, :u, :key, 'POST /api/v1/sales', :hash, :status, CAST(:body AS json)) "
         "RETURNING id",
         p=pharmacy_id,
         u=user_id,
         key=key,
         hash=request_hash,
         status=status,
-        body=None if body is None else json.dumps(body),
+        body=body if body is None or isinstance(body, str) else json.dumps(body),
     )
 
 
@@ -237,6 +272,14 @@ def test_a_key_can_be_filled_in_once_inserted(engine, world):  # noqa: F811
         id=key,
     )
     assert scalar(engine, "SELECT response_body FROM idempotency_keys WHERE id = :id", id=key) == {"id": 1}
+
+
+def test_a_stored_response_keeps_its_exact_text(engine, world):  # noqa: F811
+    # JSON (not JSONB) keeps key order and spacing exactly as sent
+    text = '{"zeta": 1,  "alpha": {"b": 2, "a": 1}}'
+    key = insert_key(engine, world["a"], world["user_a"], status=201, body=text)
+
+    assert scalar(engine, "SELECT response_body::text FROM idempotency_keys WHERE id = :id", id=key) == text
 
 
 @pytest.mark.parametrize(
