@@ -10,4 +10,6 @@ alembic upgrade head
 # Hosts like Render set PORT; locally it defaults to 8000.
 # --no-proxy-headers: don't trust X-Forwarded-For from whoever connects, so a
 # client can't choose the address the API sees.
-exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --no-proxy-headers
+# --no-access-log: the app logs every request itself (app/main.py), as
+# structured lines without the query string.
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --no-proxy-headers --no-access-log
