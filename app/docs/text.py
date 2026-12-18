@@ -17,6 +17,8 @@ the apps and point-of-sale systems they use.
 4. Receive a delivery with `POST /api/v1/stock/receipts`, then see what is in stock
    with `GET /api/v1/products` and `GET /api/v1/products/{product_id}/batches`.
 5. Sell with `POST /api/v1/sales`: stock is taken from the batch that expires first.
+6. Take goods back with `POST /api/v1/sales/{sale_id}/returns`: the stock goes back
+   into the batches it was sold from, and the refund is the price paid.
 
 **Conventions**
 
@@ -25,6 +27,10 @@ the apps and point-of-sale systems they use.
 - Money is always whole **kobo** (100 kobo = 1 naira), never a decimal.
 - Lists take `limit`, `offset` and `sort`, and return `items` and `total`.
 - Every error has the same shape: `{"error": {"code", "message", "details"}}`.
+- Sales and returns need an `Idempotency-Key` header: generate a new UUID for each
+  new sale or return, and send the same one again only to retry that request. A
+  retry of a request that went through gets the first response back, with
+  `Idempotent-Replayed: true`, instead of selling or refunding twice.
 """
 
 TAGS = [
@@ -77,7 +83,16 @@ TAGS = [
         "description": "Selling. Everyone can sell; owners and managers see every sale, staff only "
         "their own. Each line takes stock from the batches that expire soonest (first expired, "
         "first out), never from a batch on or after its expiry date. Prices are copied onto the "
-        "sale, and sales can't be changed or deleted.",
+        "sale, and sales can't be changed or deleted. Each sale line shows how many have been "
+        "returned. Selling needs an `Idempotency-Key` header (see Conventions above).",
+    },
+    {
+        "name": "returns",
+        "description": "Goods a customer brings back. **Owners and managers only.** A return names "
+        "lines of one sale and how many came back, never more than was sold minus what has already "
+        "been returned. The refund is the price paid on the sale, and the stock goes back into the "
+        "batches the sale took it from, the last one taken first. Returns can't be changed or "
+        "deleted, and need an `Idempotency-Key` header (see Conventions above).",
     },
     {
         "name": "health",

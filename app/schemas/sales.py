@@ -52,6 +52,7 @@ class AllocationResponse(BaseModel):
 
 
 class SaleLineResponse(BaseModel):
+    id: uuid.UUID = Field(description="The sale line's id: what a return names (sale_line_id)")
     product_id: uuid.UUID
     product_name: str
     barcode: str | None
@@ -59,6 +60,7 @@ class SaleLineResponse(BaseModel):
     quantity: int
     unit_price_kobo: int = Field(description="The product's selling price when it was sold")
     line_total_kobo: int = Field(description="quantity x unit_price_kobo")
+    quantity_returned: int = Field(description="How many of quantity have been returned so far")
     allocations: list[AllocationResponse] = Field(
         description="The batches the stock was taken from, soonest expiry first"
     )

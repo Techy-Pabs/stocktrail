@@ -35,6 +35,8 @@ def race(session_factory, locked_product_ids, sales):
         body = CreateSaleRequest(payment_method="cash", lines=[{"product_id": p.id, "quantity": q} for p, q in lines])
         try:
             service.create_sale(sessions[index], user, body)
+            # create_sale leaves the commit to its caller (the route does it through run_once)
+            sessions[index].commit()
             outcomes[index] = "sold"
         except InsufficientStock:
             outcomes[index] = "insufficient_stock"

@@ -221,11 +221,36 @@ def upgrade() -> None:
     )
 
 
+def refusal(table: str) -> str:
+    # Doubled quotes: this goes inside an SQL string
+    return (
+        f"Can''t undo this migration: the {table} table has rows, and they are permanent records. "
+        f"It can only be undone on a database where {table} is empty."
+    )
+
+
+def refuse_if_rows(*tables: str) -> None:
+    """Stop the downgrade, with a clear error, if any of these tables has a
+    row. Checked in the order given: list a table before the one it points at,
+    so the error names the most specific table."""
+    checks = "".join(
+        f"""
+            IF EXISTS (SELECT 1 FROM {table}) THEN
+                RAISE EXCEPTION '{refusal(table)}';
+            END IF;"""
+        for table in tables
+    )
+    op.execute(f"DO $$\nBEGIN{checks}\nEND\n$$")
+
+
 def downgrade() -> None:
-    # Fails if any sale has been recorded: the sold movements that point at
-    # sale lines can't be deleted (they are append only), and dropping
-    # sale_line_id would leave sold movements that no longer say what they
-    # were for. Undoing this migration is for a database without sales.
+    # Refuses once any sale has been recorded. Nothing else would stop it:
+    # dropping tables and columns doesn't fire the row triggers, so the
+    # sales, their lines, and the link from each sold movement to its sale
+    # line would silently be lost. Undoing this migration is for a database
+    # without sales. (With sale_lines empty, no movement can point at one,
+    # so dropping sale_line_id loses nothing either.)
+    refuse_if_rows("sale_lines", "sales")
     op.execute("DROP TRIGGER sale_lines_immutable ON sale_lines")
     op.execute("DROP TRIGGER sales_immutable ON sales")
     op.drop_index("ix_stock_movements_sale_line_id", table_name="stock_movements")

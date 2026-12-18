@@ -6,7 +6,7 @@ from fastapi.responses import RedirectResponse
 from app.core.errors import ErrorResponse, install_error_handlers
 from app.docs import examples
 from app.docs.text import API_DESCRIPTION, TAGS
-from app.routers import auth, customers, health, me, products, sales, stock, suppliers, users
+from app.routers import auth, customers, health, me, products, returns, sales, stock, suppliers, users
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
 
@@ -16,7 +16,7 @@ app = FastAPI(
     title="Stocktrail",
     summary="Inventory API for Nigerian community pharmacies",
     description=API_DESCRIPTION,
-    version="0.7.0",
+    version="0.8.0",
     openapi_tags=TAGS,
 )
 
@@ -38,6 +38,7 @@ api.include_router(suppliers.router)
 api.include_router(stock.router)
 api.include_router(customers.router)
 api.include_router(sales.router)
+api.include_router(returns.router)
 app.include_router(api)
 
 

@@ -8,7 +8,7 @@ import pytest
 from app.main import app
 from app.models import Pharmacy, Role
 from app.services.stock import batch_quantities, pharmacy_today
-from tests.helpers import assert_error, assert_unauthorized, headers_for, statements_about
+from tests.helpers import assert_error, assert_unauthorized, headers_for, new_key, statements_about
 
 TODAY = pharmacy_today()
 MISSING_ID = "00000000-0000-0000-0000-000000000000"
@@ -325,13 +325,20 @@ def test_staff_never_see_a_cost_on_any_get_route(
         "customer_id": client.post(
             "/api/v1/customers", json={"full_name": "Chidinma Eze"}, headers=headers_for(staff)
         ).json()["id"],
-        # Staff can only open their own sales
-        "sale_id": client.post(
-            "/api/v1/sales",
-            json={"payment_method": "cash", "lines": [{"product_id": str(paracetamol.id), "quantity": 1}]},
-            headers=headers_for(staff),
-        ).json()["id"],
     }
+    # Staff can only open their own sales
+    sale = client.post(
+        "/api/v1/sales",
+        json={"payment_method": "cash", "lines": [{"product_id": str(paracetamol.id), "quantity": 1}]},
+        headers=headers_for(staff) | new_key(),
+    ).json()
+    ids["sale_id"] = sale["id"]
+    # Only owners and managers can make returns (staff get 403 reading them)
+    ids["return_id"] = client.post(
+        f"/api/v1/sales/{sale['id']}/returns",
+        json={"reason": "Unopened", "lines": [{"sale_line_id": sale["lines"][0]["id"], "quantity": 1}]},
+        headers=headers_for(owner) | new_key(),
+    ).json()["id"]
     readable = set()
     for path, operations in app.openapi()["paths"].items():
         if "get" not in operations:

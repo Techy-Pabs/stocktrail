@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models import PaymentMethod
 from app.models.sale import PAYMENT_METHOD_CHECK_SQL
-from tests.test_stock_db import insert_batch, insert_receipt, run, scalar
+from tests.test_stock_db import insert_batch, insert_receipt, insert_return_line, run, scalar
 
 
 @pytest.fixture
@@ -70,11 +70,12 @@ def insert_line(engine, pharmacy_id, sale_id, product_id, line_number=1, quantit
     )
 
 
-def insert_sold(engine, w, sale_line_id, product_id=None, movement_type="sold", quantity=-1):
+def insert_sold(engine, w, sale_line_id, product_id=None, movement_type="sold", quantity=-1, return_line_id=None):
     return scalar(
         engine,
         "INSERT INTO stock_movements (pharmacy_id, product_id, batch_id, created_by, movement_type, quantity, "
-        "sale_line_id) VALUES (:p, :product, :batch, :user, :type, :quantity, :line) RETURNING id",
+        "sale_line_id, return_line_id) VALUES (:p, :product, :batch, :user, :type, :quantity, :line, :return_line) "
+        "RETURNING id",
         p=w["a"],
         product=product_id or w["product_a"],
         batch=w["batch_a"],
@@ -82,6 +83,7 @@ def insert_sold(engine, w, sale_line_id, product_id=None, movement_type="sold", 
         type=movement_type,
         quantity=quantity,
         line=sale_line_id,
+        return_line=return_line_id,
     )
 
 
@@ -99,8 +101,17 @@ def test_a_sold_movement_without_a_sale_line_is_refused(engine, world):
 
 @pytest.mark.parametrize("movement_type, quantity", [("received", 1), ("returned", 1), ("written_off", -1)])
 def test_only_sold_movements_may_have_a_sale_line(engine, world, movement_type, quantity):
+    # A returned movement gets its return line too, so only the sale line is wrong
+    return_line = insert_return_line(engine, world["a"], world["user_a"], world["line_a"])
     with pytest.raises(IntegrityError, match="ck_stock_movements_sale_line_only_for_sold"):
-        insert_sold(engine, world, world["line_a"], movement_type=movement_type, quantity=quantity)
+        insert_sold(
+            engine,
+            world,
+            world["line_a"],
+            movement_type=movement_type,
+            quantity=quantity,
+            return_line_id=return_line if movement_type == "returned" else None,
+        )
 
 
 def test_a_sold_movement_cant_use_another_products_line(engine, world):

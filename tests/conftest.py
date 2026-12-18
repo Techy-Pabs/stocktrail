@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
 from app.core.security import hash_password
+from app.db.session import ENGINE_OPTIONS
 from app.dependencies import get_db
 from app.main import app
 from app.models import Pharmacy, Product, ProductForm, Role, Supplier, User
@@ -52,7 +53,8 @@ def alembic_config() -> Config:
 def engine():
     """Create the test database and migrate it once per test run."""
     _create_test_database_if_missing()
-    engine = create_engine(TEST_DATABASE_URL)
+    # The app's own engine options, so tests run at the app's isolation level
+    engine = create_engine(TEST_DATABASE_URL, **ENGINE_OPTIONS)
     # Start from nothing, so a schema left over from an older run can't hide a migration bug
     with engine.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE"))
@@ -220,21 +222,24 @@ def add_movement(engine):
     ledger row with raw SQL (no API for adjustments or write-offs yet). reason
     and created_at (default: now) are optional.
 
-    A sold movement must name a sale line, so for "sold" this first saves a
-    one-line sale (price 0) to hang it on. To test real selling, use the API."""
+    A sold movement must name a sale line, and a returned one a return line,
+    so for those this first saves a one-line sale (price 0) to hang it on,
+    and for "returned" a one-line return of it too. To test real selling and
+    returns, use the API."""
 
     def _add_movement(
         batch_id, product_id, pharmacy_id, user_id, movement_type, quantity, reason=None, created_at=None
     ):
         with engine.begin() as conn:
-            sale_line_id = None
-            if movement_type == "sold":
-                sale_id = conn.scalar(
+            sale_line_id = return_line_id = None
+            if movement_type in ("sold", "returned"):
+                ids = {"pharmacy": pharmacy_id, "user": user_id, "product": product_id, "quantity": abs(quantity)}
+                ids["sale"] = conn.scalar(
                     text(
                         "INSERT INTO sales (pharmacy_id, sold_by, payment_method, total_kobo) "
                         "VALUES (:pharmacy, :user, 'cash', 0) RETURNING id"
                     ),
-                    {"pharmacy": pharmacy_id, "user": user_id},
+                    ids,
                 )
                 sale_line_id = conn.scalar(
                     text(
@@ -242,19 +247,40 @@ def add_movement(engine):
                         "unit_price_kobo, line_total_kobo) VALUES (:pharmacy, :sale, 1, :product, :quantity, 0, 0) "
                         "RETURNING id"
                     ),
-                    {"pharmacy": pharmacy_id, "sale": sale_id, "product": product_id, "quantity": -quantity},
+                    ids,
                 )
+            if movement_type == "returned":
+                ids["sale_line"] = sale_line_id
+                ids["return"] = conn.scalar(
+                    text(
+                        "INSERT INTO sale_returns (pharmacy_id, sale_id, processed_by, reason, refund_total_kobo) "
+                        "VALUES (:pharmacy, :sale, :user, 'Test return', 0) RETURNING id"
+                    ),
+                    ids,
+                )
+                return_line_id = conn.scalar(
+                    text(
+                        "INSERT INTO return_lines (pharmacy_id, return_id, sale_id, line_number, sale_line_id, "
+                        "product_id, quantity, refund_kobo) "
+                        "VALUES (:pharmacy, :return, :sale, 1, :sale_line, :product, :quantity, 0) "
+                        "RETURNING id"
+                    ),
+                    ids,
+                )
+                # The movement points at the return line, not the sale line
+                sale_line_id = None
             conn.execute(
                 text(
                     "INSERT INTO stock_movements (pharmacy_id, product_id, batch_id, movement_type, quantity, "
-                    "created_by, reason, created_at, sale_line_id) "
+                    "created_by, reason, created_at, sale_line_id, return_line_id) "
                     "VALUES (:pharmacy, :product, :batch, :type, :quantity, :user, :reason, "
-                    "COALESCE(CAST(:created_at AS timestamptz), now()), :sale_line)"
+                    "COALESCE(CAST(:created_at AS timestamptz), now()), :sale_line, :return_line)"
                 ),
                 {
                     "pharmacy": pharmacy_id, "product": product_id, "batch": batch_id,
                     "type": movement_type, "quantity": quantity, "user": user_id,
                     "reason": reason, "created_at": created_at, "sale_line": sale_line_id,
+                    "return_line": return_line_id,
                 },
             )  # fmt: skip
 

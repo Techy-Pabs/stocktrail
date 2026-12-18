@@ -37,7 +37,7 @@ def test_every_tag_has_a_description():
     described = {tag["name"]: tag.get("description") for tag in SPEC["tags"]}
     used = {tag for _, _, operation in OPERATIONS for tag in operation["tags"]}
 
-    assert used == {"auth", "me", "users", "products", "suppliers", "stock", "customers", "sales", "health"}
+    assert used == {"auth", "me", "users", "products", "suppliers", "stock", "customers", "sales", "returns", "health"}
     for tag in used:
         assert described.get(tag), f"tag {tag} has no description"
 
