@@ -41,9 +41,45 @@ def world(engine, make_pharmacy, make_user, make_product, make_supplier):
     w["receipt_a"] = insert_receipt(engine, w["a"], w["user_a"], w["supplier_a"])
     w["receipt_b"] = insert_receipt(engine, w["b"], w["user_b"], w["supplier_b"])
     w["batch_a"] = insert_batch(engine, w["a"], w["product_a"], w["receipt_a"])
-    # A sold movement needs a sale line for its product: one for product_a
+    # A sold movement needs a sale line for its product, and a returned one a
+    # return line: one of each for product_a
     w["line_a"] = insert_sale_line(engine, w["a"], w["user_a"], w["product_a"])
+    w["return_line_a"] = insert_return_line(engine, w["a"], w["user_a"], w["line_a"])
     return w
+
+
+def links(w, movement_type):
+    """The line a movement of this type must point at, in product_a's world."""
+    return {
+        "sale_line_id": w["line_a"] if movement_type == "sold" else None,
+        "return_line_id": w["return_line_a"] if movement_type == "returned" else None,
+    }
+
+
+def insert_return_line(engine, pharmacy_id, user_id, sale_line_id, quantity=1):
+    """A one-line return of the sale line (refund 0); returns the return line's id."""
+    sale_id, product_id = (
+        scalar(engine, f"SELECT {column} FROM sale_lines WHERE id = :line", line=sale_line_id)
+        for column in ("sale_id", "product_id")
+    )
+    return_id = scalar(
+        engine,
+        "INSERT INTO sale_returns (pharmacy_id, sale_id, processed_by, reason, refund_total_kobo) "
+        "VALUES (:p, :sale, :u, 'Test return', 0) RETURNING id",
+        p=pharmacy_id,
+        sale=sale_id,
+        u=user_id,
+    )
+    return scalar(
+        engine,
+        "INSERT INTO return_lines (pharmacy_id, return_id, line_number, sale_line_id, product_id, quantity, "
+        "refund_kobo) VALUES (:p, :ret, 1, :line, :product, :q, 0) RETURNING id",
+        p=pharmacy_id,
+        ret=return_id,
+        line=sale_line_id,
+        product=product_id,
+        q=quantity,
+    )
 
 
 def insert_sale_line(engine, pharmacy_id, user_id, product_id):
@@ -92,8 +128,8 @@ def insert_movement(engine, pharmacy_id, product_id, batch_id, user_id, movement
     return scalar(
         engine,
         "INSERT INTO stock_movements (pharmacy_id, product_id, batch_id, created_by, movement_type, quantity, "
-        "receipt_id, reason, sale_line_id) "
-        "VALUES (:p, :product, :batch, :user, :type, :quantity, :receipt, :reason, :line) RETURNING id",
+        "receipt_id, reason, sale_line_id, return_line_id) "
+        "VALUES (:p, :product, :batch, :user, :type, :quantity, :receipt, :reason, :line, :return_line) RETURNING id",
         p=pharmacy_id,
         product=product_id,
         batch=batch_id,
@@ -103,6 +139,7 @@ def insert_movement(engine, pharmacy_id, product_id, batch_id, user_id, movement
         receipt=extra.get("receipt_id"),
         reason=extra.get("reason"),
         line=extra.get("sale_line_id"),
+        return_line=extra.get("return_line_id"),
     )
 
 
@@ -261,9 +298,8 @@ def test_truncate_still_empties_the_tables_for_test_cleanup(engine, world):
 )
 def test_right_signs_are_accepted(engine, world, movement_type, quantity):
     w = world
-    line = w["line_a"] if movement_type == "sold" else None
     insert_movement(
-        engine, w["a"], w["product_a"], w["batch_a"], w["user_a"], movement_type, quantity, sale_line_id=line
+        engine, w["a"], w["product_a"], w["batch_a"], w["user_a"], movement_type, quantity, **links(w, movement_type)
     )
 
 
@@ -273,19 +309,26 @@ def test_right_signs_are_accepted(engine, world, movement_type, quantity):
 )
 def test_wrong_signs_are_refused(engine, world, movement_type, quantity):
     w = world
-    line = w["line_a"] if movement_type == "sold" else None
     with pytest.raises(IntegrityError, match="ck_stock_movements_quantity_sign_matches_type"):
         insert_movement(
-            engine, w["a"], w["product_a"], w["batch_a"], w["user_a"], movement_type, quantity, sale_line_id=line
+            engine,
+            w["a"],
+            w["product_a"],
+            w["batch_a"],
+            w["user_a"],
+            movement_type,
+            quantity,
+            **links(w, movement_type),
         )
 
 
 @pytest.mark.parametrize("movement_type", ["received", "returned", "sold", "written_off", "adjusted"])
 def test_zero_is_refused_for_every_type(engine, world, movement_type):
     w = world
-    line = w["line_a"] if movement_type == "sold" else None
     with pytest.raises(IntegrityError, match="ck_stock_movements_quantity"):
-        insert_movement(engine, w["a"], w["product_a"], w["batch_a"], w["user_a"], movement_type, 0, sale_line_id=line)
+        insert_movement(
+            engine, w["a"], w["product_a"], w["batch_a"], w["user_a"], movement_type, 0, **links(w, movement_type)
+        )
 
 
 def test_unknown_movement_type_is_refused(engine, world):

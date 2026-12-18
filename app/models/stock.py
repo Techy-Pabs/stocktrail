@@ -50,6 +50,8 @@ MOVEMENT_SIGN_CHECK_SQL = (
 )
 # A sold movement always says which sale line it was for, and only a sold one may
 SALE_LINE_CHECK_SQL = "(movement_type = 'sold') = (sale_line_id IS NOT NULL)"
+# A returned movement always says which return line it was for, and only a returned one may
+RETURN_LINE_CHECK_SQL = "(movement_type = 'returned') = (return_line_id IS NOT NULL)"
 
 
 def _uuid_pk() -> Mapped[uuid.UUID]:
@@ -145,6 +147,7 @@ class StockMovement(Base):
         CheckConstraint(MOVEMENT_SIGN_CHECK_SQL, name="quantity_sign_matches_type"),
         CheckConstraint("length(trim(reason)) > 0", name="reason_not_blank"),
         CheckConstraint(SALE_LINE_CHECK_SQL, name="sale_line_only_for_sold"),
+        CheckConstraint(RETURN_LINE_CHECK_SQL, name="return_line_only_for_returned"),
         # The batch belongs to this movement's product AND pharmacy
         ForeignKeyConstraint(
             ["batch_id", "product_id", "pharmacy_id"],
@@ -159,11 +162,18 @@ class StockMovement(Base):
             ["sale_line_id", "product_id", "pharmacy_id"],
             ["sale_lines.id", "sale_lines.product_id", "sale_lines.pharmacy_id"],
         ),
+        # The return line, if any, is for this movement's product and pharmacy
+        ForeignKeyConstraint(
+            ["return_line_id", "product_id", "pharmacy_id"],
+            ["return_lines.id", "return_lines.product_id", "return_lines.pharmacy_id"],
+        ),
         # Stock on hand per product, and per batch
         Index("ix_stock_movements_pharmacy_id_product_id", "pharmacy_id", "product_id"),
         Index("ix_stock_movements_batch_id", "batch_id"),
         # Which batches a sale line was taken from
         Index("ix_stock_movements_sale_line_id", "sale_line_id"),
+        # Which batches a return line put stock back into
+        Index("ix_stock_movements_return_line_id", "return_line_id"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -177,5 +187,7 @@ class StockMovement(Base):
     reason: Mapped[str | None] = mapped_column(String(500))
     # The sale line this stock was sold on: set on sold movements, and only them
     sale_line_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # The return line this stock came back on: set on returned movements, and only them
+    return_line_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_by: Mapped[uuid.UUID] = mapped_column(Uuid)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

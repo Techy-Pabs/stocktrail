@@ -335,6 +335,8 @@ CUSTOMER_PAGE = {"items": [CUSTOMER, CUSTOMER_2], "total": 2, "limit": 20, "offs
 # 3 from PA2611: the batches in BATCH_PAGE. Prices are the products' selling prices.
 
 SALE_ID = "7b9d1f3a-5c8e-4fab-9d3f-4b6d8f0a2c4e"
+PARACETAMOL_SALE_LINE_ID = "8c0e2a4b-6d9f-4a1c-8e3b-5c7e9a1b3d5f"
+AMOXICILLIN_SALE_LINE_ID = "9d1f3b5c-7e0a-4b2d-9f4c-6d8f0b2c4e6a"
 SOLD = "2026-12-17T11:20:00Z"
 CREATE_SALE = {
     "customer_id": CUSTOMER_ID,
@@ -350,6 +352,7 @@ SALE = {
     "total_kobo": 935000,
     "lines": [
         {
+            "id": PARACETAMOL_SALE_LINE_ID,
             "product_id": PARACETAMOL_ID,
             "product_name": "Paracetamol 500 mg Tablets",
             "barcode": PARACETAMOL_BARCODE,
@@ -357,6 +360,7 @@ SALE = {
             "quantity": 15,
             "unit_price_kobo": 50000,
             "line_total_kobo": 750000,
+            "quantity_returned": 0,
             "allocations": [
                 {
                     "batch_id": BATCH_FOR_STAFF["id"],
@@ -373,6 +377,7 @@ SALE = {
             ],
         },
         {
+            "id": AMOXICILLIN_SALE_LINE_ID,
             "product_id": AMOXICILLIN_ID,
             "product_name": "Amoxicillin 250 mg/5 ml Suspension, 100 ml",
             "barcode": AMOXICILLIN_BARCODE,
@@ -380,6 +385,7 @@ SALE = {
             "quantity": 1,
             "unit_price_kobo": 185000,
             "line_total_kobo": 185000,
+            "quantity_returned": 0,
             "allocations": [
                 {"batch_id": AMOXICILLIN_BATCH_ID, "batch_number": "AM2609", "expiry_date": "2027-09-30", "quantity": 1}
             ],
@@ -420,6 +426,98 @@ SALE_LINE_ERROR = {
     }
 }
 
+# --- Idempotency keys -------------------------------------------------------------
+
+KEY_MISSING = {
+    "error": {
+        "code": "bad_request",
+        "message": "The Idempotency-Key header is required. Send a new UUID with each new request, "
+        "and the same one only when retrying it.",
+        "details": [],
+    }
+}
+_KEY_REUSED_MESSAGE = (
+    "This Idempotency-Key was already used for a different request. Send a new key with each new request; "
+    "reuse a key only to retry exactly the same request."
+)
+KEY_REUSED = {
+    "error": {
+        "code": "idempotency_key_reused",
+        "message": _KEY_REUSED_MESSAGE,
+        "details": [{"location": "header", "field": "Idempotency-Key", "message": _KEY_REUSED_MESSAGE}],
+    }
+}
+
+# --- Returns ---------------------------------------------------------------------
+# 4 of the 15 packs of paracetamol in SALE come back. The sale took 12 from
+# PA2503 and then 3 from PA2611, so the last taken goes back first: 3 into
+# PA2611, then 1 into PA2503. The refund is the price paid on the sale.
+
+RETURN_ID = "a2c4e6f8-0b3d-4e5f-8a1c-3e5a7c9e1b3d"
+RETURNED = "2026-12-18T09:05:00Z"
+CREATE_RETURN = {
+    "reason": "Bought too many; the packs are unopened",
+    "lines": [{"sale_line_id": PARACETAMOL_SALE_LINE_ID, "quantity": 4}],
+}
+RETURN = {
+    "id": RETURN_ID,
+    "sale_id": SALE_ID,
+    "processed_by": {"id": OWNER_ID, "full_name": "Adaeze Okafor"},
+    "returned_at": RETURNED,
+    "reason": "Bought too many; the packs are unopened",
+    "refund_total_kobo": 200000,
+    "lines": [
+        {
+            "sale_line_id": PARACETAMOL_SALE_LINE_ID,
+            "product_id": PARACETAMOL_ID,
+            "product_name": "Paracetamol 500 mg Tablets",
+            "barcode": PARACETAMOL_BARCODE,
+            "unit": "pack",
+            "quantity": 4,
+            "unit_price_kobo": 50000,
+            "refund_kobo": 200000,
+            "batches": [
+                {
+                    "batch_id": PARACETAMOL_BATCH_ID,
+                    "batch_number": "PA2611",
+                    "expiry_date": "2028-11-30",
+                    "quantity": 3,
+                },
+                {
+                    "batch_id": BATCH_FOR_STAFF["id"],
+                    "batch_number": "PA2503",
+                    "expiry_date": "2027-03-31",
+                    "quantity": 1,
+                },
+            ],
+        }
+    ],
+}
+RETURN_SUMMARY = {
+    "id": RETURN_ID,
+    "sale_id": SALE_ID,
+    "processed_by": {"id": OWNER_ID, "full_name": "Adaeze Okafor"},
+    "returned_at": RETURNED,
+    "reason": "Bought too many; the packs are unopened",
+    "refund_total_kobo": 200000,
+    "line_count": 1,
+}
+RETURN_PAGE = {"items": [RETURN_SUMMARY], "total": 1, "limit": 20, "offset": 0}
+RETURN_ERROR = {
+    "error": {
+        "code": "validation_error",
+        "message": "The request contains invalid data",
+        "details": [
+            {
+                "location": "body",
+                "field": "lines[0].quantity",
+                "message": "Only 11 can still be returned: 15 sold, 4 already returned",
+            },
+            {"location": "body", "field": "lines[1].sale_line_id", "message": "This line isn't part of this sale"},
+        ],
+    }
+}
+
 # --- Health and errors -----------------------------------------------------------
 
 HEALTH = {"status": "ok", "database": "ok"}
@@ -452,8 +550,46 @@ def response(description: str, example: dict, model=None) -> dict:
     return entry
 
 
+def responses(description: str, named: dict[str, tuple[str, dict]], model=None) -> dict:
+    """Like response(), with several examples. Swagger shows a menu to switch
+    between them: {"name": (label, example), ...}."""
+    entry = {
+        "description": description,
+        "content": {
+            "application/json": {
+                "examples": {name: {"summary": label, "value": example} for name, (label, example) in named.items()}
+            }
+        },
+    }
+    if model is not None:
+        entry["model"] = model
+    return entry
+
+
 def response_by_role(description: str, by_role: dict[str, tuple[str, dict]]) -> dict:
-    """Like response(), for a body that depends on the user's role. Swagger
-    shows a menu to switch between them: {"staff": (label, example), ...}."""
-    named = {name: {"summary": label, "value": example} for name, (label, example) in by_role.items()}
-    return {"description": description, "content": {"application/json": {"examples": named}}}
+    """Like response(), for a body that depends on the user's role:
+    {"staff": (label, example), ...}."""
+    return responses(description, by_role)
+
+
+def replayable(description: str, example: dict) -> dict:
+    """The success response of a route that takes an Idempotency-Key: the
+    first response, and the identical one a retry with the same key gets."""
+    entry = responses(
+        description,
+        {
+            "first": ("The first time this key is used", example),
+            "replayed": (
+                "A retry with the same key and request: the same body, with Idempotent-Replayed: true",
+                example,
+            ),
+        },
+    )
+    entry["headers"] = {
+        "Idempotent-Replayed": {
+            "description": "`true` when this is the stored response to an earlier request with the same "
+            "Idempotency-Key, replayed without doing anything again. Absent the first time.",
+            "schema": {"type": "string", "enum": ["true"]},
+        }
+    }
+    return entry

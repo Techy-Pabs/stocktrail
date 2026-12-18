@@ -2,9 +2,9 @@
 
 Stocktrail is an inventory API for Nigerian community pharmacies. It keeps
 each pharmacy's product catalogue, its stock in batches with expiry dates, its
-customers and its sales. Every sale takes stock from the batch that expires
-first (FEFO: first expired, first out), and never sells stock on or after its
-expiry date.
+customers, its sales and their returns. Every sale takes stock from the batch
+that expires first (FEFO: first expired, first out), and never sells stock on
+or after its expiry date.
 
 It is built for pharmacy owners, managers and counter staff, and for the apps
 and point-of-sale systems they use. There is no frontend yet: the API and its
@@ -42,6 +42,13 @@ request, so a pharmacy only ever sees its own data.
   expire soonest, skipping expired stock; prices are copied onto the sale, and
   sales can't be changed. Two sales at the same moment can never sell the same
   units twice.
+- **Returns.** Owners and managers take goods back against the sale they
+  came from. The refund is the price paid, and the stock goes back into the
+  batches it was sold from. A sale line can never be returned more times
+  than it was sold, even by two returns at the same moment.
+- **Safe retries.** Sales and returns carry an `Idempotency-Key`, so a request
+  retried after a dropped connection gets the first answer back instead of
+  selling or refunding twice.
 - **Customers.** The people a pharmacy sells to, with contact details only.
 - **Security.** Argon2 password hashing, the same 401 for every login or token
   failure, tokens that stop working after a password change, and strict
@@ -152,13 +159,16 @@ token into **Authorize**.
 | GET | `/customers/{id}` | everyone | One customer, archived or not |
 | POST | `/customers` | everyone | Add a customer (full name, and optionally phone and email) |
 | PATCH | `/customers/{id}` | owner, manager | Change any field; `is_active: false` archives, `true` restores |
-| POST | `/sales` | everyone | Sell: 1 to 200 lines, each taken from stock soonest expiry first |
+| POST | `/sales` | everyone | Sell: 1 to 200 lines, each taken from stock soonest expiry first. Needs an [`Idempotency-Key`](#safe-retries-idempotency-keys) header |
 | GET | `/sales` | everyone | Sales, newest first, paged; staff see only their own. Filters: `customer_id`, `sold_by`, `payment_method`, `from_date`, `to_date`. Sort: `sold_at` |
-| GET | `/sales/{id}` | everyone | One sale with its lines and the batches they came from; staff only their own |
+| GET | `/sales/{id}` | everyone | One sale with its lines, the batches they came from and how many have been returned; staff only their own |
+| POST | `/sales/{id}/returns` | owner, manager | Take goods back from a sale: 1 to 200 lines, each naming a sale line. Needs an [`Idempotency-Key`](#safe-retries-idempotency-keys) header |
+| GET | `/returns` | owner, manager | The pharmacy's returns, newest first, paged. Filters: `sale_id`, `from_date`, `to_date`. Sort: `returned_at` |
+| GET | `/returns/{id}` | owner, manager | One return with its lines and the batches the stock went back into |
 | GET | `/stock/movements` | owner, manager | The stock ledger, newest first, paged. Filters: `product_id`, `batch_id`, `movement_type`, `from_date`, `to_date`. Sort: `created_at` |
 
-A user, product, supplier, customer or sale from another pharmacy is always a
-404, never a 403. No endpoint accepts a `pharmacy_id`. Nothing is ever
+A user, product, supplier, customer, sale or return from another pharmacy is
+always a 404, never a 403. No endpoint accepts a `pharmacy_id`. Nothing is ever
 deleted, so there is no DELETE route.
 
 ## Roles
@@ -170,8 +180,8 @@ request.
 | Role | Can do |
 | --- | --- |
 | `owner` | Everything, including managing the pharmacy's users (`/users`) |
-| `manager` | Their own account, adding and changing products, suppliers and customers, receiving stock, seeing cost prices and the stock ledger, and every sale |
-| `staff` | Their own account; listing, reading and looking up products and suppliers, with quantities and batches; selling, and seeing their own sales; listing, reading and adding customers. No access to cost prices, receipts, the ledger or anyone else's sales |
+| `manager` | Their own account, adding and changing products, suppliers and customers, receiving stock, seeing cost prices and the stock ledger, every sale, and processing and seeing returns |
+| `staff` | Their own account; listing, reading and looking up products and suppliers, with quantities and batches; selling, and seeing their own sales and how much of them came back; listing, reading and adding customers. No access to cost prices, receipts, the ledger, returns or anyone else's sales |
 
 A pharmacy always keeps at least one active owner: the last one can't be
 demoted or deactivated (409). Users are never deleted, only deactivated, and a
@@ -298,8 +308,8 @@ a row in a ledger (`stock_movements`), and stock on hand is the sum of its rows:
 | Movement | Quantity | When |
 | --- | --- | --- |
 | `received` | positive | A delivery arrived |
-| `sold` | negative | Sold to a customer (later slice) |
-| `returned` | positive | A customer brought it back (later slice) |
+| `sold` | negative | Sold to a customer, linked to its sale line |
+| `returned` | positive | A customer brought it back, linked to its return line |
 | `adjusted` | either | A correction after a count (later slice) |
 | `written_off` | negative | Expired, damaged or lost (later slice) |
 
@@ -336,7 +346,8 @@ happened to one product in December:
 
 `payment_method` is `cash`, `transfer` or `pos`. The customer is optional. The
 seller is the logged in user and the time is the server's clock: neither can
-be sent. Each product may appear once per sale.
+be sent. Each product may appear once per sale. The request needs an
+`Idempotency-Key` header: see [Safe retries](#safe-retries-idempotency-keys).
 
 ### How FEFO allocation works
 
@@ -399,8 +410,8 @@ price, who sold it and how it was paid. The database refuses to change or
 delete a sale or a sale line, as it does for the ledger. That keeps the sales
 history, the stock figures and the takings in agreement, for audits too. The
 price is copied onto the line when it is sold, so changing a product's price
-later doesn't touch past sales. A mistake will be put right with a new record,
-never by editing the sale. There is no API for that yet.
+later doesn't touch past sales. Goods that come back are a new record, a
+[return](#returns), never an edit to the sale.
 
 ### Who sees what
 
@@ -417,6 +428,101 @@ A customer has a full name, and optionally a phone number and email. That's
 all: there is no notes field, because Stocktrail must not store medical or
 prescription information. Two customers can have the same name. Customers are
 archived (`is_active: false`), never deleted.
+
+## Safe retries: idempotency keys
+
+`POST /api/v1/sales` and `POST /api/v1/sales/{sale_id}/returns` need an
+`Idempotency-Key` header. Generate a new UUID for each new sale or return, and
+send the same one again only when retrying that same request.
+
+**Why it matters: a retry story.** At the counter, Tunde sells 3 packs of
+paracetamol. The till sends the sale with the key `0b6f2c9e-…`. Stocktrail
+records it, but the shop's network drops before the answer gets back, so the
+till shows an error. Tunde presses Retry, and the till sends the same request
+with the same key.
+
+- **Without a key**, the retry is just another sale: 6 packs come off the
+  stock figures for the 3 that left the shelf, and the takings don't match the
+  cash drawer.
+- **With the key**, Stocktrail sees it has already done this request. It sends
+  back the first response, the same sale with the same id, with the header
+  `Idempotent-Replayed: true`, and sells nothing again. The till shows the
+  sale as normal.
+
+A refund retried the same way is just as safe: the customer is refunded once.
+
+**The rules.**
+
+- **Same key, same request:** the stored response is replayed exactly, with
+  `Idempotent-Replayed: true`. The first response doesn't have that header.
+- **Same key, different request** (another body, another sale in the path, or
+  the other endpoint): a 422 with the code `idempotency_key_reused`. Nothing
+  is done. Use a new key for a new request.
+- **Failed requests aren't stored.** A sale refused with a 409 (not enough
+  stock) or a 422 saved nothing, its key included. Retrying with the same key
+  runs it again, so once the stock arrives the retry goes through.
+- **At the same moment:** if the retry arrives while the first attempt is
+  still running, it waits for the first to finish, then gets its response.
+  There is still exactly one sale.
+- **Keys are per user.** Two users who happen to send the same key don't
+  affect each other.
+- A missing key, or one that isn't 1 to 100 printable characters, is a 400.
+
+The key is saved in the same database transaction as the sale or return
+itself, with the response to replay, so a sale can never be saved without
+its key or a key without its sale.
+
+## Returns
+
+`POST /api/v1/sales/{sale_id}/returns` takes goods back from a sale. Owners and
+managers only: staff get a 403. Each line names a line of the sale, by the
+`id` shown in the sale's `lines`, and how many came back:
+
+```json
+{
+  "reason": "Bought too many; the packs are unopened",
+  "lines": [{"sale_line_id": "…", "quantity": 4}]
+}
+```
+
+- **How many.** A line can return up to what it sold minus what has already
+  come back. Each sale line shows that as `quantity_returned`. Asking for more
+  is a 422 naming the line and how many can still come back, for example
+  `Only 11 can still be returned: 15 sold, 4 already returned`. A line from
+  another sale, or the same line twice, is also a 422. A sale from another
+  pharmacy is a 404.
+- **The refund** is the quantity times the price the customer paid, copied
+  from the sale line, even if the product's price has changed since. The
+  return's `refund_total_kobo` is the sum of its lines.
+- **Everything or nothing.** Every problem is reported together, and nothing
+  is saved unless the whole return is fine.
+- **Can't be changed.** Like sales, the database refuses to change or delete
+  a return or a return line.
+
+### Where returned stock goes
+
+Stock goes back into the batches the sale took it from, starting with the
+batch it took from **last**, and never more into a batch than was sold from it
+minus what has already gone back to it. Each batch it goes into is one
+`returned` movement in the ledger, linked to its return line.
+
+Following the [selling example](#how-fefo-allocation-works): the sale of 15
+took 12 from PA2503 and then 3 from PA2611. A return of 4 puts 3 back into
+PA2611 and 1 into PA2503. A later return of 2 goes into PA2503, because
+nothing more from PA2611 is still out.
+
+The stock goes back even if its batch has expired since the sale. It then
+counts in `quantity_on_hand`, because it is on the shelf, but not in
+`quantity_sellable`, so it can't be sold again.
+
+**Damaged returns.** For now everything that comes back goes into stock. A
+damaged item has to be taken out with a write-off, which arrives in
+Milestone 4.
+
+**Two returns at once.** A return locks its sale's row before it reads what has
+already come back, so two returns of the same sale run one after the other.
+Two returns of 10 from a line that sold 15 can't both go through: the second
+sees the first and is refused.
 
 ## Errors
 
@@ -436,13 +542,13 @@ Every error, from every endpoint, has the same shape:
 
 | Status | `code` |
 | --- | --- |
-| 400 | `bad_request` |
+| 400 | `bad_request` (including a missing or invalid `Idempotency-Key`) |
 | 401 | `not_authenticated` |
 | 403 | `forbidden` |
 | 404 | `not_found` |
 | 405 | `method_not_allowed` |
 | 409 | `conflict`, or `insufficient_stock` for a sale that can't be filled |
-| 422 | `validation_error` (`details` lists each problem; submitted values are never echoed) |
+| 422 | `validation_error` (`details` lists each problem; submitted values are never echoed), or `idempotency_key_reused` |
 | 500 | `internal_error` (generic message; the real error is only in the server log) |
 | 503 | `service_unavailable` (health check: database unreachable) |
 
@@ -487,7 +593,7 @@ a gitleaks secret scan on every pull request and every push to `main`.
 | --- | --- |
 | 1. Foundation (done) | Accounts, roles, users, the product catalogue and barcodes |
 | 2. Stock in (done) | Suppliers and selling units, receiving stock in batches with batch numbers, expiry dates and costs, stock levels, batches by expiry and the stock ledger |
-| 3. Stock out with FEFO (in progress) | Customers and selling, always taking from the batch that expires first (done); dispensing to come |
-| 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock, and stock counts |
+| 3. Stock out with FEFO (in progress) | Customers and selling, always taking from the batch that expires first, safe retries and returns (done); dispensing to come |
+| 4. Expiry and adjustments | Expiry alerts, writing off expired or damaged stock (including damaged returns), and stock counts |
 | 5. Reports and hardening | Stock value, sales and reorder reports, rate limiting and audit logs |
 | 6. Demo and launch | A demo pharmacy, deployment and launch |

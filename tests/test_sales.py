@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from app.models import Customer, Pharmacy, Role, Sale, SaleLine, StockMovement
 from app.services.stock import pharmacy_today, stock_levels
-from tests.helpers import assert_error, assert_unauthorized, headers_for, statements_about
+from tests.helpers import assert_error, assert_unauthorized, headers_for, new_key, statements_about
 
 TODAY = pharmacy_today()
 MISSING_ID = "00000000-0000-0000-0000-000000000000"
@@ -90,7 +90,7 @@ def stock(owner, make_receipt):
 
 def sell(client, user, *lines, **fields):
     body = {"payment_method": "cash", "lines": [{"product_id": str(p.id), "quantity": q} for p, q in lines]}
-    return client.post("/api/v1/sales", json=body | fields, headers=headers_for(user))
+    return client.post("/api/v1/sales", json=body | fields, headers=headers_for(user) | new_key())
 
 
 def sold(client, user, *lines, **fields):
@@ -135,9 +135,10 @@ def test_sale_response(client, db, staff, customer, paracetamol, amoxicillin, st
     assert abs(datetime.fromisoformat(sale["sold_at"]) - datetime.now(UTC)) < timedelta(minutes=1)
     first, second = sale["lines"]
     assert set(first) == {
-        "product_id", "product_name", "barcode", "unit", "quantity", "unit_price_kobo", "line_total_kobo",
-        "allocations",
+        "id", "product_id", "product_name", "barcode", "unit", "quantity", "unit_price_kobo", "line_total_kobo",
+        "quantity_returned", "allocations",
     }  # fmt: skip
+    assert first["quantity_returned"] == 0
     assert (first["product_name"], first["barcode"], first["unit"]) == (
         "Paracetamol 500 mg Tablets",
         "2012345678903",
@@ -325,7 +326,7 @@ def test_product_problems_name_the_line(
             {"product_id": str(paracetamol.id), "quantity": 2},
         ],
     }
-    response = client.post("/api/v1/sales", json=body, headers=headers_for(staff))
+    response = client.post("/api/v1/sales", json=body, headers=headers_for(staff) | new_key())
 
     assert errors_of(response) == [
         ("lines[4].product_id", "This product is already on lines[0]: send it as one line with the total quantity"),
@@ -380,7 +381,7 @@ def test_invalid_bodies_are_422(client, db, staff, paracetamol, stock, change, f
     line = {"product_id": str(paracetamol.id), "quantity": 1} | change.pop("line", {})
     body = {"payment_method": "cash", "lines": [line]} | change
 
-    response = client.post("/api/v1/sales", json=body, headers=headers_for(staff))
+    response = client.post("/api/v1/sales", json=body, headers=headers_for(staff) | new_key())
 
     assert field in [f for f, _ in errors_of(response)]
     assert saved_counts(db)[0] == 0

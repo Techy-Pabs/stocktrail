@@ -6,10 +6,20 @@ in user), never from the request.
 The one rule anything that takes stock away must follow: lock the product
 rows first (SELECT ... FOR UPDATE, in product id order), then read the
 quantities. Two sales of the same product then happen one after the other,
-and the second sees what the first took.
+and the second sees what the first took. (Anything that only ADDS stock,
+such as a receipt or a return, needs no product lock: the most a sale
+running at the same time can miss is stock that hasn't arrived yet.)
+
+This depends on the READ COMMITTED isolation level (set in
+app/db/session.py). There, every statement sees everything committed before
+IT started, not before the transaction started. A sale that waited for
+another sale's lock reads the batches after the wait, so it sees what the
+other sale took. Under REPEATABLE READ it would still see the stock as it was
+before it waited, and could sell units that are already gone.
 """
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -24,6 +34,7 @@ from app.models import (
     MovementType,
     PaymentMethod,
     Product,
+    ReturnLine,
     Role,
     Sale,
     SaleLine,
@@ -38,7 +49,10 @@ INSUFFICIENT_STOCK_MESSAGE = "There isn't enough sellable stock for every line, 
 
 
 @dataclass(frozen=True)
-class SellableBatch:
+class BatchRoom:
+    """How much of a line a batch can take part in: for a sale, what's left
+    in it to sell; for a return, how much sold from it can go back."""
+
     batch_id: uuid.UUID
     quantity: int
 
@@ -107,19 +121,21 @@ def _check_sale(db: Session, user: User, body: CreateSaleRequest) -> dict[uuid.U
 
 def _sellable_batches(
     db: Session, pharmacy_id: uuid.UUID, product_ids: set[uuid.UUID], today: date
-) -> dict[uuid.UUID, list[SellableBatch]]:
+) -> dict[uuid.UUID, list[BatchRoom]]:
     """Each product's sellable batches in FEFO_ORDER, for all products in ONE query."""
     query = stock.batches_query(pharmacy_id, product_ids, sellable_on=today).order_by(*stock.FEFO_ORDER)
-    batches: dict[uuid.UUID, list[SellableBatch]] = {product_id: [] for product_id in product_ids}
+    batches: dict[uuid.UUID, list[BatchRoom]] = {product_id: [] for product_id in product_ids}
     for batch, _, left in db.execute(query):
-        batches[batch.product_id].append(SellableBatch(batch.id, int(left)))
+        batches[batch.product_id].append(BatchRoom(batch.id, int(left)))
     return batches
 
 
-def allocate(quantity: int, batches: list[SellableBatch]) -> list[tuple[uuid.UUID, int]] | None:
-    """Take quantity from the batches in the order given (FEFO): all of the
-    first batch, then the next, and so on. Returns (batch id, quantity) for
-    each batch used, or None if they don't hold enough between them."""
+def allocate(quantity: int, batches: list[BatchRoom]) -> list[tuple[uuid.UUID, int]] | None:
+    """Spread quantity over the batches in the order given: as much as the
+    first batch has room for, then the next, and so on. Returns (batch id,
+    quantity) for each batch used, or None if they don't have enough room
+    between them. Selling passes batches in FEFO order; returns pass them in
+    the reverse."""
     taken = []
     needed = quantity
     for batch in batches:
@@ -132,87 +148,84 @@ def allocate(quantity: int, batches: list[SellableBatch]) -> list[tuple[uuid.UUI
 
 
 def create_sale(db: Session, user: User, body: CreateSaleRequest) -> dict[str, Any]:
-    """Sell, in ONE transaction:
+    """Sell, in the caller's transaction:
 
     1. Lock the products (in id order) and check them and the customer.
     2. Read each product's sellable batches, now that no other sale can change them.
     3. Allocate each line across its batches, soonest expiry first.
     4. If any line is short, raise InsufficientStock (409) listing every short line.
-    5. Save the sale, its lines and one sold movement per batch used, and commit.
+    5. Save the sale, its lines and one sold movement per batch used.
 
-    Anything that goes wrong rolls back everything, which also releases the locks.
-    Returns the sale as load_sale does.
+    Doesn't commit: the caller does (the route, through run_once in
+    app/core/idempotency.py, after storing the response with its key). The
+    commit releases the locks; if anything goes wrong, the caller's rollback
+    undoes everything and releases them too. Returns the sale as load_sale does.
     """
-    try:
-        products = _check_sale(db, user, body)
-        today = stock.pharmacy_today()
-        batches = _sellable_batches(db, user.pharmacy_id, set(products), today)
+    products = _check_sale(db, user, body)
+    today = stock.pharmacy_today()
+    batches = _sellable_batches(db, user.pharmacy_id, set(products), today)
 
-        allocations = []
-        short = []
-        for position, line in enumerate(body.lines):
-            taken = allocate(line.quantity, batches[line.product_id])
-            if taken is None:
-                short.append(
-                    {
-                        "field": f"lines[{position}].quantity",
-                        "product_id": str(line.product_id),
-                        "requested": line.quantity,
-                        "available": sum(batch.quantity for batch in batches[line.product_id]),
-                    }
-                )
-            allocations.append(taken)
-        if short:
-            raise InsufficientStock(INSUFFICIENT_STOCK_MESSAGE, details=short)
+    allocations = []
+    short = []
+    for position, line in enumerate(body.lines):
+        taken = allocate(line.quantity, batches[line.product_id])
+        if taken is None:
+            short.append(
+                {
+                    "field": f"lines[{position}].quantity",
+                    "product_id": str(line.product_id),
+                    "requested": line.quantity,
+                    "available": sum(batch.quantity for batch in batches[line.product_id]),
+                }
+            )
+        allocations.append(taken)
+    if short:
+        raise InsufficientStock(INSUFFICIENT_STOCK_MESSAGE, details=short)
 
-        sale = Sale(
+    sale = Sale(
+        id=uuid.uuid4(),
+        pharmacy_id=user.pharmacy_id,
+        customer_id=body.customer_id,
+        sold_by=user.id,
+        payment_method=body.payment_method,
+        total_kobo=0,
+    )
+    lines = []
+    movements = []
+    for line_number, (line, taken) in enumerate(zip(body.lines, allocations, strict=True), start=1):
+        # The price now, copied onto the line: a later price change won't touch this sale
+        price = products[line.product_id].selling_price_kobo
+        sale_line = SaleLine(
             id=uuid.uuid4(),
             pharmacy_id=user.pharmacy_id,
-            customer_id=body.customer_id,
-            sold_by=user.id,
-            payment_method=body.payment_method,
-            total_kobo=0,
+            sale_id=sale.id,
+            line_number=line_number,
+            product_id=line.product_id,
+            quantity=line.quantity,
+            unit_price_kobo=price,
+            # Python ints never overflow; the column is a BIGINT
+            line_total_kobo=line.quantity * price,
         )
-        lines = []
-        movements = []
-        for line_number, (line, taken) in enumerate(zip(body.lines, allocations, strict=True), start=1):
-            # The price now, copied onto the line: a later price change won't touch this sale
-            price = products[line.product_id].selling_price_kobo
-            sale_line = SaleLine(
-                id=uuid.uuid4(),
+        lines.append(sale_line)
+        movements += [
+            StockMovement(
                 pharmacy_id=user.pharmacy_id,
-                sale_id=sale.id,
-                line_number=line_number,
                 product_id=line.product_id,
-                quantity=line.quantity,
-                unit_price_kobo=price,
-                # Python ints never overflow; the column is a BIGINT
-                line_total_kobo=line.quantity * price,
+                batch_id=batch_id,
+                movement_type=MovementType.SOLD,
+                quantity=-quantity,
+                sale_line_id=sale_line.id,
+                created_by=user.id,
             )
-            lines.append(sale_line)
-            movements += [
-                StockMovement(
-                    pharmacy_id=user.pharmacy_id,
-                    product_id=line.product_id,
-                    batch_id=batch_id,
-                    movement_type=MovementType.SOLD,
-                    quantity=-quantity,
-                    sale_line_id=sale_line.id,
-                    created_by=user.id,
-                )
-                for batch_id, quantity in taken
-            ]
-        sale.total_kobo = sum(sale_line.line_total_kobo for sale_line in lines)
+            for batch_id, quantity in taken
+        ]
+    sale.total_kobo = sum(sale_line.line_total_kobo for sale_line in lines)
 
-        # In this order because each step's foreign keys point at the one before
-        # (as for receipts). flush() sends the rows; only commit() saves them.
-        for rows in ([sale], lines, movements):
-            db.add_all(rows)
-            db.flush()
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+    # In this order because each step's foreign keys point at the one before
+    # (as for receipts). flush() sends the rows; only the caller's commit saves them.
+    for rows in ([sale], lines, movements):
+        db.add_all(rows)
+        db.flush()
     return load_sale(db, user, sale.id)
 
 
@@ -245,8 +258,9 @@ def _header(sale: Sale, seller_name: str, customer_name: str | None) -> dict[str
 
 
 def load_sale(db: Session, user: User, sale_id: uuid.UUID) -> dict[str, Any] | None:
-    """One sale with its lines and where each line's stock came from, or None
-    if this user can't see it. Three queries, however many lines."""
+    """One sale with its lines, where each line's stock came from and how
+    much of it has come back, or None if this user can't see it. Four
+    queries, however many lines."""
     row = db.execute(_visible_sales(user).where(Sale.id == sale_id)).first()
     if row is None:
         return None
@@ -278,9 +292,12 @@ def load_sale(db: Session, user: User, sale_id: uuid.UUID) -> dict[str, Any] | N
             }
         )
 
+    returned = returned_quantities(db, sale.pharmacy_id, taken)
+
     return _header(sale, seller_name, customer_name) | {
         "lines": [
             {
+                "id": line.id,
                 "product_id": line.product_id,
                 "product_name": name,
                 "barcode": barcode,
@@ -288,11 +305,28 @@ def load_sale(db: Session, user: User, sale_id: uuid.UUID) -> dict[str, Any] | N
                 "quantity": line.quantity,
                 "unit_price_kobo": line.unit_price_kobo,
                 "line_total_kobo": line.line_total_kobo,
+                "quantity_returned": returned.get(line.id, 0),
                 "allocations": taken[line.id],
             }
             for line, name, barcode, unit in lines
         ]
     }
+
+
+def returned_quantities(
+    db: Session, pharmacy_id: uuid.UUID, sale_line_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    """How many units of each sale line have been returned so far, in ONE
+    query. Lines with nothing returned are left out (read them as 0)."""
+    wanted = set(sale_line_ids)
+    if not wanted:
+        return {}
+    rows = db.execute(
+        select(ReturnLine.sale_line_id, func.sum(ReturnLine.quantity))
+        .where(ReturnLine.pharmacy_id == pharmacy_id, ReturnLine.sale_line_id.in_(wanted))
+        .group_by(ReturnLine.sale_line_id)
+    ).all()
+    return {sale_line_id: int(quantity) for sale_line_id, quantity in rows}
 
 
 def sales_query(

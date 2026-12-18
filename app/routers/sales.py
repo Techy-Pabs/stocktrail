@@ -3,7 +3,7 @@
 Everyone in the pharmacy can sell. Owners and managers see every sale; staff
 see only the sales they made, and get the same 404 for anyone else's as for
 a sale that doesn't exist (or is another pharmacy's). There is no PATCH or
-DELETE: sales can't be changed.
+DELETE: sales can't be changed. Returns are in app/routers/returns.py.
 """
 
 import uuid
@@ -12,6 +12,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, status
 
+from app.core import idempotency
 from app.core.errors import ErrorResponse, NotFound
 from app.core.paging import Page, Pagination, count, sort_param
 from app.dependencies import CurrentUser, DbSession
@@ -40,29 +41,50 @@ SaleSort = sort_param({"sold_at": Sale.sold_at}, default="-sold_at", tie_breaker
     "",
     response_model=SaleResponse,
     status_code=status.HTTP_201_CREATED,
+    openapi_extra=idempotency.OPENAPI_EXTRA,
     responses={
-        201: examples.response("The sale, with the batches each line was taken from", examples.SALE),
+        201: examples.replayable("The sale, with the batches each line was taken from", examples.SALE),
+        400: examples.response("The Idempotency-Key header is missing or invalid", examples.KEY_MISSING, ErrorResponse),
         409: examples.response(
             "Not enough sellable stock for one or more lines. Nothing was sold.",
             examples.INSUFFICIENT_STOCK,
             ErrorResponse,
         ),
-        422: examples.response(
-            "Invalid request. Each problem names its field, e.g. lines[2].product_id (counted from 0)",
-            examples.SALE_LINE_ERROR,
+        422: examples.responses(
+            "Invalid request, or an Idempotency-Key already used for a different request",
+            {
+                "invalid": ("A problem with the body: each names its field", examples.SALE_LINE_ERROR),
+                "key_reused": ("The key was used before for a different request", examples.KEY_REUSED),
+            },
             ErrorResponse,
         ),
     },
 )
-def create_sale(body: CreateSaleRequest, current_user: CurrentUser, db: DbSession):
+def create_sale(
+    body: CreateSaleRequest, current_user: CurrentUser, db: DbSession, idempotency_key: idempotency.IdempotencyKey
+):
     """Sell one or more products. Each line's stock is taken from the batches
     that expire soonest (first expired, first out), skipping expired batches
     and any expiring today. The price is each product's current selling price.
 
     Everything is saved together or not at all: if any line is short of
     sellable stock, the 409 lists every short line and nothing is sold.
+
+    **Idempotency-Key** (required): generate a new UUID for each new sale,
+    and send the same one again only to retry that sale, for example after a
+    timeout. If the first attempt went through, the retry gets the same sale
+    back (with `Idempotent-Replayed: true`) and nothing is sold twice. A
+    request that failed (any 4xx) saved nothing, so retrying it with the same
+    key runs it again.
     """
-    return service.create_sale(db, current_user, body)
+    return idempotency.run_once(
+        db,
+        current_user,
+        idempotency_key,
+        body=body,
+        work=lambda: service.create_sale(db, current_user, body),
+        response_model=SaleResponse,
+    )
 
 
 @router.get(
