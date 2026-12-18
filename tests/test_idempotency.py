@@ -194,6 +194,16 @@ def test_a_refused_return_can_be_retried_with_the_same_key(client, db, owner, pa
     assert give_back(client, owner, "return-1", sale, quantity=2).status_code == 201
 
 
+def test_the_endpoint_is_the_full_route_template(client, db, owner, paracetamol):
+    sale = sell(client, owner, "sale-1", sale_body(paracetamol)).json()
+    give_back(client, owner, "return-1", sale)
+
+    assert set(db.scalars(select(IdempotencyKey.endpoint))) == {
+        "POST /api/v1/sales",
+        "POST /api/v1/sales/{sale_id}/returns",
+    }
+
+
 # --- Keys belong to one user -----------------------------------------------------------------------
 
 

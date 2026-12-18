@@ -7,6 +7,8 @@ from sqlalchemy import Select, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.errors import DemoAccount
 from app.core.paging import like_pattern
 from app.core.security import hash_password
 from app.models import Pharmacy, Role, User
@@ -18,6 +20,35 @@ LAST_OWNER_MESSAGE = (
     "This is the pharmacy's last active owner, so they can't be demoted or deactivated. "
     "Make another user an owner first."
 )
+
+
+DEMO_PASSWORD_MESSAGE = (
+    "This is a shared demo account, so its password can't be changed or reset: "
+    "everyone trying Stocktrail signs in with it."
+)
+DEMO_ACCESS_MESSAGE = (
+    "This is a shared demo account, so its role and active status can't be changed: "
+    "everyone trying Stocktrail signs in with it."
+)
+
+
+def is_demo_account(user: User) -> bool:
+    """One of the shared accounts in DEMO_ACCOUNT_EMAILS."""
+    return user.email.lower() in settings.demo_emails
+
+
+def refuse_demo_password_change(user: User) -> None:
+    """403 demo_account if user is a demo account: nobody may change or reset its password."""
+    if is_demo_account(user):
+        raise DemoAccount(DEMO_PASSWORD_MESSAGE)
+
+
+def refuse_demo_access_change(user: User, *, role: Role | None, is_active: bool | None) -> None:
+    """403 demo_account if this would change a demo account's role or active
+    status. (Its name can still change: that can't lock anyone out.)"""
+    changes = (role is not None and role != user.role) or (is_active is not None and is_active != user.is_active)
+    if changes and is_demo_account(user):
+        raise DemoAccount(DEMO_ACCESS_MESSAGE)
 
 
 class EmailAlreadyRegistered(Exception):

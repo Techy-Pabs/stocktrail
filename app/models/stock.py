@@ -169,6 +169,8 @@ class StockMovement(Base):
         ),
         # Stock on hand per product, and per batch
         Index("ix_stock_movements_pharmacy_id_product_id", "pharmacy_id", "product_id"),
+        # The ledger view: a pharmacy's movements newest first, and by date range
+        Index("ix_stock_movements_pharmacy_id_created_at", "pharmacy_id", "created_at"),
         Index("ix_stock_movements_batch_id", "batch_id"),
         # Which batches a sale line was taken from
         Index("ix_stock_movements_sale_line_id", "sale_line_id"),

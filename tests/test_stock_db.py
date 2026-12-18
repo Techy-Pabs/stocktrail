@@ -407,3 +407,14 @@ def test_same_pharmacy_unique_keys_exist(engine, table, constraint):
         )
         == 1
     )
+
+
+def test_the_ledger_is_indexed_by_pharmacy_and_date(engine):
+    """The ledger lists newest first and filters by date: this index serves both."""
+    definition = scalar(
+        engine,
+        "SELECT indexdef FROM pg_indexes WHERE tablename = 'stock_movements' AND indexname = :name",
+        name="ix_stock_movements_pharmacy_id_created_at",
+    )
+    assert definition is not None
+    assert definition.endswith("(pharmacy_id, created_at)")
