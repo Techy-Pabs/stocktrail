@@ -102,6 +102,12 @@ class Conflict(ApiError):
     status_code = status.HTTP_409_CONFLICT
 
 
+class DemoAccount(Forbidden):
+    """A change that would lock other visitors out of a shared demo account."""
+
+    code = "demo_account"
+
+
 class InsufficientStock(Conflict):
     """Not enough sellable stock for one or more lines of a sale."""
 

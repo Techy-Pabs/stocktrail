@@ -13,6 +13,9 @@ ENGINE_OPTIONS = {
     # for a lock sees what the lock holder saved. See app/services/sales.py.
     # The tests build their engine with these same options.
     "isolation_level": "READ COMMITTED",
+    # Database errors leave out the values being saved, so a failed INSERT
+    # can never write a password hash or an Idempotency-Key into the logs
+    "hide_parameters": True,
 }
 
 engine = create_engine(settings.database_url, **ENGINE_OPTIONS)
